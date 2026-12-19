@@ -1,0 +1,433 @@
+"""Session state machine, pairing token store, event coalescing, and watchdog."""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from .win_input import InputBackend, WindowTarget
+
+ALLOWED_BUTTONS = frozenset({"left", "right", "middle"})
+ALLOWED_SUBMIT_MODES = frozenset({"enter", "ctrl_enter", "paste_only"})
+MAX_TEXT_LENGTH = 20_000
+MAX_IDEMPOTENCY_CACHE = 256
+
+
+@dataclass(frozen=True)
+class PairedDevice:
+    device_id: str
+    device_name: str
+    token: str
+    paired_at: float
+
+
+@dataclass
+class ActivePin:
+    pin: str
+    expires_at: float
+
+
+def default_storage_path() -> Path:
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "AirRemote" / "paired.json"
+    return Path.home() / ".air_remote" / "paired.json"
+
+
+class PairingStore:
+    """Manages one-time pairing PINs and the single persisted paired device token."""
+
+    def __init__(
+        self,
+        storage_path: Path | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._path = storage_path or default_storage_path()
+        self._clock = clock
+        self._active_pin: ActivePin | None = None
+        self._paired: PairedDevice | None = None
+        self._load()
+
+    @property
+    def paired_device(self) -> PairedDevice | None:
+        return self._paired
+
+    @property
+    def active_pin(self) -> ActivePin | None:
+        if self._active_pin and self._clock() > self._active_pin.expires_at:
+            self._active_pin = None
+        return self._active_pin
+
+    def generate_pin(self, ttl_seconds: float = 120.0) -> ActivePin:
+        pin = f"{secrets.randbelow(10000):04d}"
+        self._active_pin = ActivePin(pin=pin, expires_at=self._clock() + ttl_seconds)
+        return self._active_pin
+
+    def verify_and_consume_pin(self, pin: str, device_name: str) -> PairedDevice | None:
+        current = self.active_pin
+        if current is None:
+            return None
+        pin_clean = str(pin).strip()
+        if not secrets.compare_digest(pin_clean, current.pin):
+            return None
+
+        # One-time PIN is invalidated immediately upon successful match.
+        self._active_pin = None
+        safe_name = (device_name or "Mobile Device").strip()[:64] or "Mobile Device"
+        device = PairedDevice(
+            device_id=secrets.token_hex(8),
+            device_name=safe_name,
+            token=secrets.token_urlsafe(32),
+            paired_at=self._clock(),
+        )
+        self._paired = device
+        self._save()
+        return device
+
+    def verify_token(self, token: str) -> PairedDevice | None:
+        if not self._paired or not token:
+            return None
+        if secrets.compare_digest(str(token), self._paired.token):
+            return self._paired
+        return None
+
+    def unpair(self) -> None:
+        self._paired = None
+        self._active_pin = None
+        try:
+            if self._path.exists():
+                self._path.unlink()
+        except OSError:
+            pass
+
+    def _load(self) -> None:
+        if not self._path.exists():
+            return
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("token") and raw.get("device_id"):
+                self._paired = PairedDevice(
+                    device_id=str(raw["device_id"]),
+                    device_name=str(raw.get("device_name", "Mobile Device")),
+                    token=str(raw["token"]),
+                    paired_at=float(raw.get("paired_at", 0.0)),
+                )
+        except (OSError, ValueError, TypeError):
+            self._paired = None
+
+    def _save(self) -> None:
+        if not self._paired:
+            return
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "device_id": self._paired.device_id,
+                "device_name": self._paired.device_name,
+                "token": self._paired.token,
+                "paired_at": self._paired.paired_at,
+            }
+            self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+
+def coalesce_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Coalesce only adjacent 'move' events without ever reordering across buttons/submits."""
+    result: list[dict[str, Any]] = []
+    for ev in events:
+        if (
+            ev.get("type") == "move"
+            and result
+            and result[-1].get("type") == "move"
+        ):
+            prev = result[-1]
+            result[-1] = {
+                "type": "move",
+                "dx": _clamp_int(int(prev.get("dx", 0)) + int(ev.get("dx", 0)), -800, 800),
+                "dy": _clamp_int(int(prev.get("dy", 0)) + int(ev.get("dy", 0)), -800, 800),
+            }
+        else:
+            result.append(ev)
+    return result
+
+
+def _clamp_int(value: int, low: int, high: int) -> int:
+    return max(low, min(high, value))
+
+
+class RemoteSessionController:
+    """Handles authenticated remote-control commands with safety invariants."""
+
+    def __init__(
+        self,
+        backend: InputBackend,
+        pairing_store: PairingStore,
+        mono_clock: Callable[[], float] = time.monotonic,
+        watchdog_timeout_s: float = 1.0,
+        on_state_change: Callable[[], None] | None = None,
+    ) -> None:
+        self._backend = backend
+        self._pairing = pairing_store
+        self._mono = mono_clock
+        self._watchdog_timeout_s = watchdog_timeout_s
+        self._on_state_change = on_state_change
+
+        self.paused: bool = False
+        self.active_session_id: str | None = None
+        self.connected_device_name: str | None = None
+        self._last_seq: int = -1
+        self._last_activity_mono: float = 0.0
+        self._pressed_buttons: set[str] = set()
+        self._latched_target: WindowTarget | None = None
+        self._processed_requests: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    @property
+    def pressed_buttons(self) -> frozenset[str]:
+        return frozenset(self._pressed_buttons)
+
+    @property
+    def latched_target(self) -> WindowTarget | None:
+        return self._latched_target
+
+    def _notify(self) -> None:
+        if self._on_state_change:
+            self._on_state_change()
+
+    def attach_session(self, session_id: str, device_name: str) -> None:
+        self.release_all_buttons()
+        self.active_session_id = session_id
+        self.connected_device_name = device_name
+        self._last_seq = -1
+        self._latched_target = None
+        self._last_activity_mono = self._mono()
+        self._notify()
+
+    def detach_session(self, session_id: str) -> None:
+        if self.active_session_id != session_id:
+            return
+        self.release_all_buttons()
+        self.active_session_id = None
+        self.connected_device_name = None
+        self._latched_target = None
+        self._notify()
+
+    def unpair_and_disconnect(self) -> None:
+        self._pairing.unpair()
+        self.release_all_buttons()
+        self.active_session_id = None
+        self.connected_device_name = None
+        self._latched_target = None
+        self._notify()
+
+    def set_paused(self, paused: bool) -> None:
+        self.paused = paused
+        if paused:
+            self.release_all_buttons()
+        self._notify()
+
+    def release_all_buttons(self) -> None:
+        for btn in list(self._pressed_buttons):
+            self._backend.mouse_button(btn, False)
+        self._pressed_buttons.clear()
+
+    def check_watchdog(self) -> bool:
+        """Return True if active session timed out and was forcibly detached."""
+        if self.active_session_id is None:
+            return False
+        if (self._mono() - self._last_activity_mono) > self._watchdog_timeout_s:
+            self.release_all_buttons()
+            self.active_session_id = None
+            self.connected_device_name = None
+            self._latched_target = None
+            self._notify()
+            return True
+        return False
+
+    def handle_message(self, session_id: str, msg: dict[str, Any]) -> dict[str, Any] | None:
+        if self.active_session_id is None or session_id != self.active_session_id:
+            return {"type": "error", "code": "SESSION_INACTIVE", "message": "会话已失效，请重新连接。"}
+
+        msg_type = msg.get("type")
+        if not isinstance(msg_type, str):
+            return {"type": "error", "code": "INVALID_MESSAGE", "message": "消息格式无效。"}
+
+        # Strict monotonic sequence check when seq is provided
+        if "seq" in msg:
+            try:
+                seq = int(msg["seq"])
+            except (TypeError, ValueError):
+                return {"type": "error", "code": "INVALID_SEQ", "message": "序号无效。"}
+            if seq <= self._last_seq:
+                return None  # Drop stale/replayed message silently
+            self._last_seq = seq
+
+        self._last_activity_mono = self._mono()
+
+        if msg_type == "ping":
+            return {
+                "type": "pong",
+                "paused": self.paused,
+                "ts": msg.get("ts"),
+            }
+
+        if msg_type == "release_all":
+            self.release_all_buttons()
+            return None
+
+        if self.paused:
+            if msg_type in ("draft_begin", "text_submit"):
+                return {
+                    "type": "error",
+                    "code": "PAUSED",
+                    "message": "电脑端已暂停遥控，请在托盘恢复后再试。",
+                }
+            return None
+
+        if msg_type == "move":
+            self._apply_move(msg)
+            return None
+
+        if msg_type == "btn":
+            self._apply_btn(msg)
+            return None
+
+        if msg_type == "scroll":
+            self._apply_scroll(msg)
+            return None
+
+        if msg_type == "batch":
+            events = msg.get("events")
+            if isinstance(events, list):
+                for ev in coalesce_events([e for e in events if isinstance(e, dict)]):
+                    ev_type = ev.get("type")
+                    if ev_type == "move":
+                        self._apply_move(ev)
+                    elif ev_type == "btn":
+                        self._apply_btn(ev)
+                    elif ev_type == "scroll":
+                        self._apply_scroll(ev)
+            return None
+
+        if msg_type == "draft_begin":
+            self.release_all_buttons()
+            target = self._backend.get_foreground_target()
+            self._latched_target = target
+            return {
+                "type": "draft_target",
+                "hwnd": target.hwnd,
+                "title": target.title,
+                "processName": target.process_name,
+                "display": target.display_label(),
+                "isPassword": target.is_password,
+            }
+
+        if msg_type == "draft_cancel":
+            self._latched_target = None
+            return {"type": "draft_cancelled"}
+
+        if msg_type == "text_submit":
+            return self._handle_text_submit(msg)
+
+        return {"type": "error", "code": "UNKNOWN_TYPE", "message": f"不支持的消息类型: {msg_type}"}
+
+    def _apply_move(self, msg: dict[str, Any]) -> None:
+        try:
+            dx = _clamp_int(int(round(float(msg.get("dx", 0)))), -800, 800)
+            dy = _clamp_int(int(round(float(msg.get("dy", 0)))), -800, 800)
+        except (TypeError, ValueError):
+            return
+        if dx != 0 or dy != 0:
+            self._backend.move_mouse_relative(dx, dy)
+
+    def _apply_btn(self, msg: dict[str, Any]) -> None:
+        button = msg.get("button")
+        action = msg.get("action")
+        if button not in ALLOWED_BUTTONS or action not in ("down", "up"):
+            return
+        if action == "down":
+            if button in self._pressed_buttons:
+                return
+            self._pressed_buttons.add(button)
+            self._backend.mouse_button(button, True)
+        else:
+            if button not in self._pressed_buttons:
+                return
+            self._pressed_buttons.remove(button)
+            self._backend.mouse_button(button, False)
+
+    def _apply_scroll(self, msg: dict[str, Any]) -> None:
+        try:
+            delta = _clamp_int(int(round(float(msg.get("delta", 0)))), -1200, 1200)
+        except (TypeError, ValueError):
+            return
+        if delta != 0:
+            self._backend.mouse_wheel(delta)
+
+    def _handle_text_submit(self, msg: dict[str, Any]) -> dict[str, Any]:
+        request_id = str(msg.get("requestId", "")).strip()
+        if not request_id:
+            return {
+                "type": "text_result",
+                "requestId": "",
+                "status": "invalid_request",
+                "message": "缺少请求编号。",
+            }
+
+        # Idempotent replay guard: never execute same requestId twice.
+        if request_id in self._processed_requests:
+            return self._processed_requests[request_id]
+
+        text = msg.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {
+                "type": "text_result",
+                "requestId": request_id,
+                "status": "empty_text",
+                "message": "草稿为空，未发送。",
+            }
+        if len(text) > MAX_TEXT_LENGTH:
+            return {
+                "type": "text_result",
+                "requestId": request_id,
+                "status": "too_long",
+                "message": f"文本长度超过上限 ({MAX_TEXT_LENGTH} 字符)。",
+            }
+
+        submit_mode = str(msg.get("submitMode", "enter"))
+        if submit_mode not in ALLOWED_SUBMIT_MODES:
+            submit_mode = "enter"
+
+        self.release_all_buttons()
+        expected_hwnd = (
+            self._latched_target.hwnd
+            if self._latched_target and self._latched_target.hwnd > 0
+            else None
+        )
+        outcome = self._backend.paste_and_submit(
+            text=text,
+            expected_hwnd=expected_hwnd,
+            submit_mode=submit_mode,
+        )
+
+        resp = {
+            "type": "text_result",
+            "requestId": request_id,
+            "status": outcome.status,
+            "message": outcome.message,
+        }
+        self._remember_request(request_id, resp)
+        if outcome.status == "sent":
+            self._latched_target = None
+        return resp
+
+    def _remember_request(self, request_id: str, resp: dict[str, Any]) -> None:
+        self._processed_requests[request_id] = resp
+        self._processed_requests.move_to_end(request_id)
+        while len(self._processed_requests) > MAX_IDEMPOTENCY_CACHE:
+            self._processed_requests.popitem(last=False)

@@ -1,0 +1,22 @@
+[project]
+name = "air-remote-windows"
+version = "0.1.0"
+description = "Windows 11 LAN Air Mouse & Voice Draft Receiver for Huawei P50 Pro"
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp>=3.10.0",
+    "cryptography>=43.0.0",
+    "pystray>=0.19.5",
+    "Pillow>=10.4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
