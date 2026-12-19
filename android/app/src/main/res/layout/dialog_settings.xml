@@ -2,134 +2,225 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@color/bg_surface">
+    android:background="@color/bg">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
-        android:padding="18dp">
+        android:padding="16dp">
 
         <TextView
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="手感调参与按键设置"
+            android:text="设置"
             android:textColor="@color/text_primary"
-            android:textSize="17sp"
+            android:textSize="19sp"
             android:textStyle="bold" />
 
+        <!-- Section 1: Air Mouse & Touchpad -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="空鼠与触控板手感"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvSensVal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="空鼠灵敏度：1.25x"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/sbSens"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="260" />
+
+            <TextView
+                android:id="@+id/tvDampVal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="拖拽时防抖降速：0.55x"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/sbDamp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="75" />
+
+            <TextView
+                android:id="@+id/tvDeadVal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="防抖死区：1.8 deg/s"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/sbDead"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="55" />
+
+            <TextView
+                android:id="@+id/tvTouchVal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="触控板灵敏度：1.65x"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <SeekBar
+                android:id="@+id/sbTouch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:max="290" />
+
+            <CheckBox
+                android:id="@+id/cbInvertX"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="反转左右方向 (X)"
+                android:textColor="@color/text_primary" />
+
+            <CheckBox
+                android:id="@+id/cbInvertY"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="反转上下方向 (Y)"
+                android:textColor="@color/text_primary" />
+        </LinearLayout>
+
+        <!-- Section 2: Version & Online Update -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="版本与在线更新"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvAppVersion"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="当前版本：v1.1.0"
+                android:textColor="@color/text_muted"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tvUpdateStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@color/bg"
+                android:padding="10dp"
+                android:text="点击下方按钮从 GitHub 检查最新版本。"
+                android:textColor="@color/text_muted"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnCheckUpdate"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1.2"
+                    android:background="@drawable/bg_btn_primary"
+                    android:gravity="center"
+                    android:padding="11dp"
+                    android:text="检查版本更新"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnOpenGithub"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_surface"
+                    android:gravity="center"
+                    android:padding="11dp"
+                    android:text="GitHub 发布页"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/btnDownloadApk"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_btn_green"
+                android:gravity="center"
+                android:padding="11dp"
+                android:text="下载最新安装包 (APK)"
+                android:textColor="@color/green_dark"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <EditText
+                android:id="@+id/etGithubToken"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@color/bg"
+                android:hint="可选：私有仓库 GitHub Token（公开仓库留空）"
+                android:inputType="textPassword"
+                android:padding="10dp"
+                android:textColor="@color/text_primary"
+                android:textColorHint="@color/text_muted"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Section 3: Connection -->
         <TextView
-            android:id="@+id/tvSensLabel"
+            android:id="@+id/btnUnpairDialog"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:text="空鼠灵敏度：1.20x"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
-
-        <SeekBar
-            android:id="@+id/sbSensitivity"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="260" />
-
-        <TextView
-            android:id="@+id/tvDampingLabel"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:text="拖拽降速防抖：0.55x"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
-
-        <SeekBar
-            android:id="@+id/sbDamping"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="80" />
-
-        <TextView
-            android:id="@+id/tvDeadzoneLabel"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:text="死区过滤：1.6 deg/s"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
-
-        <SeekBar
-            android:id="@+id/sbDeadzone"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="50" />
-
-        <TextView
-            android:id="@+id/tvTouchLabel"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:text="触控板灵敏度：1.60x"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
-
-        <SeekBar
-            android:id="@+id/sbTouchSens"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:max="290" />
-
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/swGravityProj"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:layout_marginTop="10dp"
-            android:text="重力投影防斜飘（推荐开启）"
-            android:textColor="@color/text_primary"
-            android:textSize="14sp" />
-
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/swInvertX"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:text="反转水平 X 轴"
-            android:textColor="@color/text_primary"
-            android:textSize="14sp" />
-
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/swInvertY"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:text="反转垂直 Y 轴"
-            android:textColor="@color/text_primary"
-            android:textSize="14sp" />
-
-        <androidx.appcompat.widget.SwitchCompat
-            android:id="@+id/swVolUpPause"
-            android:layout_width="match_parent"
-            android:layout_height="44dp"
-            android:text="音量加键改为「按住暂停体感回正」（关闭=右键）"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
-
-        <TextView
-            android:id="@+id/tvTelemetry"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
-            android:background="@drawable/bg_pill"
-            android:padding="10dp"
-            android:text="陀螺仪读数：等待传感器..."
-            android:textColor="@color/text_secondary"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/btnForgetToken"
-            android:layout_width="match_parent"
-            android:layout_height="46dp"
-            android:layout_marginTop="14dp"
-            android:backgroundTint="#3F1D1D"
-            android:text="断开并清除已保存配对凭据"
-            android:textColor="@color/accent_red"
-            android:textSize="13sp" />
+            android:layout_marginTop="12dp"
+            android:background="#2A1519"
+            android:gravity="center"
+            android:padding="12dp"
+            android:text="断开并切换电脑"
+            android:textColor="#FCA5A5"
+            android:textSize="14sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </ScrollView>

@@ -1,143 +1,119 @@
 package com.airremote.ui
 
 import android.content.Context
-import android.os.SystemClock
 import android.util.AttributeSet
 import android.view.MotionEvent
-import android.widget.FrameLayout
-import kotlin.math.abs
+import android.view.View
 import kotlin.math.hypot
 import kotlin.math.truncate
 
-/**
- * Multi-touch micro-adjustment touchpad:
- * - Single-finger drag: fine relative mouse move
- * - Single-finger quick tap: left click
- * - Two-finger quick tap: right click
- * - Two-finger vertical slide: scroll wheel
- */
 class TouchpadView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
-) : FrameLayout(context, attrs) {
+) : View(context, attrs) {
 
-    var touchSensitivity: Float = 1.6f
-    var onMoveDelta: ((dx: Int, dy: Int) -> Unit)? = null
-    var onScrollDelta: ((delta: Int) -> Unit)? = null
-    var onSingleTap: (() -> Unit)? = null
-    var onTwoFingerTap: (() -> Unit)? = null
+    var sensitivityProvider: () -> Float = { 1.65f }
+    var onMove: (Int, Int) -> Unit = { _, _ -> }
+    var onScroll: (Int) -> Unit = {}
+    var onLeftTap: () -> Unit = {}
+    var onRightTap: () -> Unit = {}
 
-    private val lastPos = HashMap<Int, Pair<Float, Float>>()
-    private var tapStartMs = 0L
-    private var tapMoved = false
-    private var maxPointers = 0
+    private var lastX = 0f
+    private var lastY = 0f
     private var remX = 0f
     private var remY = 0f
     private var scrollRem = 0f
+    private var downTime = 0L
+    private var moved = false
+    private var maxPointers = 0
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val density = resources.displayMetrics.density.coerceAtLeast(1f)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
-                lastPos.clear()
-                val pid = event.getPointerId(0)
-                lastPos[pid] = event.getX(0) to event.getY(0)
-                tapStartMs = SystemClock.uptimeMillis()
-                tapMoved = false
-                maxPointers = 1
+                lastX = event.x
+                lastY = event.y
+                remX = 0f
+                remY = 0f
                 scrollRem = 0f
+                downTime = event.eventTime
+                moved = false
+                maxPointers = 1
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
-                val idx = event.actionIndex
-                val pid = event.getPointerId(idx)
-                lastPos[pid] = event.getX(idx) to event.getY(idx)
                 maxPointers = maxOf(maxPointers, event.pointerCount)
+                lastX = averageX(event)
+                lastY = averageY(event)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                val curX = averageX(event)
+                val curY = averageY(event)
+                val dx = curX - lastX
+                val dy = curY - lastY
+                lastX = curX
+                lastY = curY
+
+                if (hypot(dx, dy) > 2.5f) moved = true
+
                 if (event.pointerCount == 1) {
-                    val pid = event.getPointerId(0)
-                    val x = event.getX(0)
-                    val y = event.getY(0)
-                    val prev = lastPos[pid]
-                    lastPos[pid] = x to y
-                    if (prev != null) {
-                        val dxDp = (x - prev.first) / density
-                        val dyDp = (y - prev.second) / density
-                        if (hypot(dxDp.toDouble(), dyDp.toDouble()) > 2.2) {
-                            tapMoved = true
-                        }
-                        val totalX = dxDp * touchSensitivity + remX
-                        val totalY = dyDp * touchSensitivity + remY
-                        val ix = truncate(totalX).toInt()
-                        val iy = truncate(totalY).toInt()
-                        remX = totalX - ix
-                        remY = totalY - iy
-                        if (ix != 0 || iy != 0) {
-                            onMoveDelta?.invoke(ix, iy)
-                        }
-                    }
+                    val scale = sensitivityProvider()
+                    val tx = remX + dx * scale
+                    val ty = remY + dy * scale
+                    val ix = truncate(tx).toInt()
+                    val iy = truncate(ty).toInt()
+                    remX = tx - ix
+                    remY = ty - iy
+                    if (ix != 0 || iy != 0) onMove(ix, iy)
                 } else if (event.pointerCount >= 2) {
-                    var sumDyDp = 0f
-                    var counted = 0
-                    for (i in 0 until event.pointerCount) {
-                        val pid = event.getPointerId(i)
-                        val x = event.getX(i)
-                        val y = event.getY(i)
-                        val prev = lastPos[pid]
-                        lastPos[pid] = x to y
-                        if (prev != null) {
-                            val dxDp = (x - prev.first) / density
-                            val dyDp = (y - prev.second) / density
-                            if (hypot(dxDp.toDouble(), dyDp.toDouble()) > 2.2) {
-                                tapMoved = true
-                            }
-                            sumDyDp += dyDp
-                            counted += 1
-                        }
-                    }
-                    if (counted > 0) {
-                        val avgDy = sumDyDp / counted
-                        scrollRem += avgDy * 6.0f
-                        val step = truncate(scrollRem).toInt()
-                        if (abs(step) >= 24) {
-                            scrollRem -= step
-                            onScrollDelta?.invoke(step)
-                        }
+                    scrollRem += dy * 4.5f
+                    val step = truncate(scrollRem).toInt()
+                    if (kotlin.math.abs(step) >= 24) {
+                        scrollRem -= step
+                        onScroll(step)
                     }
                 }
                 return true
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                val idx = event.actionIndex
-                lastPos.remove(event.getPointerId(idx))
+                // Re-anchor remaining finger so pointer doesn't jump
+                val upIdx = event.actionIndex
+                for (i in 0 until event.pointerCount) {
+                    if (i != upIdx) {
+                        lastX = event.getX(i)
+                        lastY = event.getY(i)
+                        break
+                    }
+                }
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                lastPos.clear()
-                val elapsed = SystemClock.uptimeMillis() - tapStartMs
-                if (!tapMoved && elapsed < 240L) {
-                    if (maxPointers == 1) {
-                        onSingleTap?.invoke()
-                    } else if (maxPointers == 2) {
-                        onTwoFingerTap?.invoke()
-                    }
+                val elapsed = event.eventTime - downTime
+                if (!moved && elapsed < 230L) {
+                    if (maxPointers == 1) onLeftTap()
+                    else if (maxPointers >= 2) onRightTap()
                 }
-                remX = 0f
-                remY = 0f
-                scrollRem = 0f
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                lastPos.clear()
                 remX = 0f
                 remY = 0f
-                scrollRem = 0f
                 return true
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun averageX(e: MotionEvent): Float {
+        var sum = 0f
+        for (i in 0 until e.pointerCount) sum += e.getX(i)
+        return sum / e.pointerCount.coerceAtLeast(1)
+    }
+
+    private fun averageY(e: MotionEvent): Float {
+        var sum = 0f
+        for (i in 0 until e.pointerCount) sum += e.getY(i)
+        return sum / e.pointerCount.coerceAtLeast(1)
     }
 }

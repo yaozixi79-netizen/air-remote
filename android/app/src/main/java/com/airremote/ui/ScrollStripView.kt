@@ -1,56 +1,63 @@
 package com.airremote.ui
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.util.AttributeSet
 import android.view.MotionEvent
-import android.widget.FrameLayout
+import android.view.View
 import kotlin.math.abs
 import kotlin.math.truncate
 
-/**
- * Dedicated right-edge vertical scroll strip for effortless page scrolling.
- */
 class ScrollStripView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
-) : FrameLayout(context, attrs) {
+) : View(context, attrs) {
 
-    var onScrollDelta: ((delta: Int) -> Unit)? = null
+    var onScroll: (Int) -> Unit = {}
 
-    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var lastY = 0f
     private var acc = 0f
 
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF94A3B8.toInt()
+        textAlign = Paint.Align.CENTER
+        textSize = 36f
+        isFakeBoldText = true
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val cx = width / 2f
+        val cy = height / 2f
+        canvas.drawText("滚", cx, cy - 42f, textPaint)
+        canvas.drawText("轮", cx, cy + 4f, textPaint)
+        canvas.drawText("↕", cx, cy + 52f, textPaint)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val density = resources.displayMetrics.density.coerceAtLeast(1f)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
-                activePointerId = event.getPointerId(0)
-                lastY = event.getY(0)
+                lastY = event.y
                 acc = 0f
                 isPressed = true
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val idx = event.findPointerIndex(activePointerId)
-                if (idx >= 0) {
-                    val y = event.getY(idx)
-                    val dyDp = (y - lastY) / density
-                    lastY = y
-                    acc += dyDp * 7.0f
-                    val step = truncate(acc).toInt()
-                    if (abs(step) >= 24) {
-                        acc -= step
-                        onScrollDelta?.invoke(step)
-                    }
+                val dy = event.y - lastY
+                lastY = event.y
+                acc += dy * 5.2f
+                val step = truncate(acc).toInt()
+                if (abs(step) >= 24) {
+                    acc -= step
+                    onScroll(step)
                 }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                activePointerId = MotionEvent.INVALID_POINTER_ID
-                acc = 0f
                 isPressed = false
+                acc = 0f
                 return true
             }
         }

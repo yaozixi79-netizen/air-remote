@@ -1,214 +1,216 @@
 package com.airremote.sensor
 
+import android.content.Context
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import com.airremote.model.AirMousePrefs
+import kotlin.math.PI
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.math.truncate
 
-data class GyroConfig(
-    val sensitivity: Float = 1.2f,
-    val dragDamping: Float = 0.55f,
-    val deadzoneDegPerSec: Float = 1.6f,
-    val invertX: Boolean = false,
-    val invertY: Boolean = false,
-    val useGravityProjection: Boolean = true,
-)
-
-data class MoveDelta(val dx: Int, val dy: Int)
-
-data class Telemetry(
-    val gxDeg: Float = 0f,
-    val gyDeg: Float = 0f,
-    val gzDeg: Float = 0f,
-    val biasXDeg: Float = 0f,
-    val biasYDeg: Float = 0f,
-    val biasZDeg: Float = 0f,
-    val hasGravity: Boolean = false,
-)
+data class DeltaPx(val dx: Int, val dy: Int)
 
 /**
- * Pure Kotlin air-mouse kinematics engine.
- * Projects 3-axis gyroscope angular velocity (rad/s) onto the world gravity vertical axis
- * so tilted hand grips still produce horizontal/vertical cursor movement without diagonal drift.
+ * Pure-Kotlin gravity-compensated gyroscope air-mouse math processor.
+ * Decoupled from Android SensorManager so all edge cases are covered by JVM unit tests.
  */
-class GyroAirMouse(
-    @Volatile var config: GyroConfig = GyroConfig(),
-) {
-    companion object {
-        private const val RAD_TO_DEG = 57.2957795f
-        private const val BASE_PX_PER_DEG = 14.0f
-        private const val MAX_DT_SECONDS = 0.08f
-        private const val CALIBRATION_WINDOW_NS = 500_000_000L
-    }
-
+class GyroMathProcessor {
     private var biasX = 0f
     private var biasY = 0f
     private var biasZ = 0f
 
-    private var gravX = 0f
-    private var gravY = 0f
-    private var gravZ = 9.81f
     private var hasGravity = false
-
-    private var lastTimestampNs: Long? = null
-    private var remX = 0f
-    private var remY = 0f
+    private var gx = 0f
+    private var gy = 0f
+    private var gz = 9.81f
 
     private var calibrating = false
-    private var calibrationStartNs = 0L
+    private var calCount = 0
     private var calSumX = 0.0
     private var calSumY = 0.0
     private var calSumZ = 0.0
-    private var calCount = 0
-    private var onCalibrationComplete: (() -> Unit)? = null
 
-    @Volatile
-    var latestTelemetry: Telemetry = Telemetry()
-        private set
+    private var lastTimestampNs: Long = 0L
+    private var remX = 0f
+    private var remY = 0f
 
-    val isCalibrating: Boolean
-        get() = calibrating
-
-    fun updateGravity(gx: Float, gy: Float, gz: Float) {
-        val norm = sqrt(gx * gx + gy * gy + gz * gz)
-        if (norm > 1.0f) {
-            gravX = gx / norm
-            gravY = gy / norm
-            gravZ = gz / norm
-            hasGravity = true
+    var paused: Boolean = false
+        set(value) {
+            field = value
+            resetMotionState()
         }
-    }
 
-    fun startCalibration(onComplete: (() -> Unit)? = null) {
+    fun startCalibration() {
         calibrating = true
-        calibrationStartNs = 0L
+        calCount = 0
         calSumX = 0.0
         calSumY = 0.0
         calSumZ = 0.0
-        calCount = 0
-        onCalibrationComplete = onComplete
         resetMotionState()
     }
 
+    fun finishCalibration(): Boolean {
+        calibrating = false
+        if (calCount <= 0) return false
+        biasX = (calSumX / calCount).toFloat()
+        biasY = (calSumY / calCount).toFloat()
+        biasZ = (calSumZ / calCount).toFloat()
+        resetMotionState()
+        return true
+    }
+
     fun resetMotionState() {
-        lastTimestampNs = null
+        lastTimestampNs = 0L
         remX = 0f
         remY = 0f
     }
 
+    fun updateGravity(x: Float, y: Float, z: Float) {
+        val norm = sqrt(x * x + y * y + z * z)
+        if (norm > 1.0f) {
+            gx = x / norm
+            gy = y / norm
+            gz = z / norm
+            hasGravity = true
+        }
+    }
+
     /**
-     * Feed one gyroscope sample (rad/s, monotonic timestampNs).
-     * Returns integer pixel delta (may be 0,0) while preserving sub-pixel remainder.
+     * Feed a raw gyroscope sample (rad/s) and return integer pixel delta to emit.
      */
     fun onGyroSample(
-        gxRad: Float,
-        gyRad: Float,
-        gzRad: Float,
+        wxRaw: Float,
+        wyRaw: Float,
+        wzRaw: Float,
         timestampNs: Long,
-        enabled: Boolean,
-        paused: Boolean,
+        prefs: AirMousePrefs,
         isDragging: Boolean,
-    ): MoveDelta {
-        latestTelemetry = Telemetry(
-            gxDeg = gxRad * RAD_TO_DEG,
-            gyDeg = gyRad * RAD_TO_DEG,
-            gzDeg = gzRad * RAD_TO_DEG,
-            biasXDeg = biasX * RAD_TO_DEG,
-            biasYDeg = biasY * RAD_TO_DEG,
-            biasZDeg = biasZ * RAD_TO_DEG,
-            hasGravity = hasGravity,
-        )
-
+    ): DeltaPx {
         if (calibrating) {
-            if (calibrationStartNs == 0L) {
-                calibrationStartNs = timestampNs
-            }
-            calSumX += gxRad
-            calSumY += gyRad
-            calSumZ += gzRad
+            calSumX += wxRaw
+            calSumY += wyRaw
+            calSumZ += wzRaw
             calCount += 1
-            if (timestampNs - calibrationStartNs >= CALIBRATION_WINDOW_NS && calCount >= 5) {
-                biasX = (calSumX / calCount).toFloat()
-                biasY = (calSumY / calCount).toFloat()
-                biasZ = (calSumZ / calCount).toFloat()
-                calibrating = false
-                resetMotionState()
-                val cb = onCalibrationComplete
-                onCalibrationComplete = null
-                cb?.invoke()
-            }
-            return MoveDelta(0, 0)
+            return DeltaPx(0, 0)
         }
 
-        if (!enabled || paused) {
-            resetMotionState()
-            return MoveDelta(0, 0)
+        if (!prefs.gyroEnabled || paused) {
+            lastTimestampNs = 0L
+            return DeltaPx(0, 0)
         }
 
-        val prevTs = lastTimestampNs
+        if (lastTimestampNs == 0L) {
+            lastTimestampNs = timestampNs
+            return DeltaPx(0, 0)
+        }
+
+        val dtSec = ((timestampNs - lastTimestampNs) / 1_000_000_000.0f).coerceIn(0f, 0.08f)
         lastTimestampNs = timestampNs
-        if (prevTs == null) {
-            return MoveDelta(0, 0)
-        }
+        if (dtSec <= 0f) return DeltaPx(0, 0)
 
-        val dt = min((timestampNs - prevTs) / 1_000_000_000f, MAX_DT_SECONDS)
-        if (dt <= 0f) {
-            return MoveDelta(0, 0)
-        }
+        val wx = wxRaw - biasX
+        val wy = wyRaw - biasY
+        val wz = wzRaw - biasZ
 
-        val wx = gxRad - biasX
-        val wy = gyRad - biasY
-        val wz = gzRad - biasZ
-
-        val cfg = config
-        var yawRightDeg: Float
-        var pitchDownDeg: Float
-
-        if (cfg.useGravityProjection && hasGravity) {
-            // World-up gravity unit vector: rotating clockwise (turning wrist right) is negative dot product.
-            val yawRad = -(wx * gravX + wy * gravY + wz * gravZ)
-
-            // Project device local +X axis onto horizontal plane orthogonal to gravity.
-            val hx = 1f - gravX * gravX
-            val hy = -gravX * gravY
-            val hz = -gravX * gravZ
-            val hNorm = sqrt(hx * hx + hy * hy + hz * hz)
-            val pitchRad = if (hNorm > 0.25f) {
-                -((wx * hx + wy * hy + wz * hz) / hNorm)
-            } else {
-                -wx
-            }
-
-            yawRightDeg = yawRad * RAD_TO_DEG
-            pitchDownDeg = pitchRad * RAD_TO_DEG
+        // Gravity-projected horizontal yaw keeps wrist left/right aligned even when phone is tilted.
+        val yawRightRad = if (hasGravity) {
+            -(wx * gx + wy * gy + wz * gz)
         } else {
-            // Fallback raw portrait axes: -Z (yaw flat) or -Y (yaw upright), combined simply via -Z
-            yawRightDeg = -wz * RAD_TO_DEG
-            pitchDownDeg = -wx * RAD_TO_DEG
+            // Fallback for phones without TYPE_GRAVITY: assume ~45 deg portrait tilt
+            -(wz * 0.7071f + wy * 0.7071f)
+        }
+        val pitchDownRad = -wx
+
+        val radToDeg = (180.0 / PI).toFloat()
+        var vxDeg = yawRightRad * radToDeg
+        var vyDeg = pitchDownRad * radToDeg
+
+        if (prefs.invertX) vxDeg = -vxDeg
+        if (prefs.invertY) vyDeg = -vyDeg
+
+        val speedDeg = hypot(vxDeg, vyDeg)
+        if (speedDeg < prefs.deadzoneDegPerSec) {
+            return DeltaPx(0, 0)
         }
 
-        if (cfg.invertX) yawRightDeg = -yawRightDeg
-        if (cfg.invertY) pitchDownDeg = -pitchDownDeg
+        val effective = speedDeg - prefs.deadzoneDegPerSec
+        val accelCurve = (1f + min(effective / 75f, 1.45f)) * (effective / speedDeg)
+        val dragFactor = if (isDragging) prefs.dragDamping else 1.0f
+        val pxPerDeg = 14.5f * prefs.sensitivity * dragFactor
 
-        val speed = hypot(yawRightDeg.toDouble(), pitchDownDeg.toDouble()).toFloat()
-        if (speed < cfg.deadzoneDegPerSec) {
-            return MoveDelta(0, 0)
-        }
+        val totalX = remX + vxDeg * accelCurve * dtSec * pxPerDeg
+        val totalY = remY + vyDeg * accelCurve * dtSec * pxPerDeg
 
-        val effectiveMag = speed - cfg.deadzoneDegPerSec
-        val nonLinearBoost = 1f + min(effectiveMag / 70f, 1.4f)
-        val scale = nonLinearBoost * (effectiveMag / speed)
-        val dragFactor = if (isDragging) cfg.dragDamping else 1.0f
-        val pxPerDeg = BASE_PX_PER_DEG * cfg.sensitivity * dragFactor
-
-        val rawDx = yawRightDeg * scale * dt * pxPerDeg + remX
-        val rawDy = pitchDownDeg * scale * dt * pxPerDeg + remY
-
-        val intDx = truncate(rawDx).toInt()
-        val intDy = truncate(rawDy).toInt()
-        remX = rawDx - intDx
-        remY = rawDy - intDy
-
-        return MoveDelta(intDx, intDy)
+        val ix = truncate(totalX).toInt()
+        val iy = truncate(totalY).toInt()
+        remX = totalX - ix
+        remY = totalY - iy
+        return DeltaPx(ix, iy)
     }
+}
+
+/**
+ * Android SensorManager bridge supporting all Android devices (gracefully degrades if no gyro).
+ */
+class AndroidGyroController(
+    context: Context,
+    private val prefsProvider: () -> AirMousePrefs,
+    private val isDraggingProvider: () -> Boolean,
+    private val onMoveDelta: (Int, Int) -> Unit,
+) : SensorEventListener {
+
+    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val gyroSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    private val gravitySensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
+        ?: sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+
+    val processor = GyroMathProcessor()
+    val hasGyroscope: Boolean
+        get() = gyroSensor != null
+
+    private var listening = false
+
+    fun start() {
+        if (listening || gyroSensor == null) return
+        listening = true
+        processor.resetMotionState()
+        sensorManager.registerListener(this, gyroSensor, SensorManager.SENSOR_DELAY_GAME)
+        gravitySensor?.let {
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+        }
+    }
+
+    fun stop() {
+        if (!listening) return
+        listening = false
+        sensorManager.unregisterListener(this)
+        processor.resetMotionState()
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        when (event.sensor.type) {
+            Sensor.TYPE_GRAVITY, Sensor.TYPE_ACCELEROMETER -> {
+                processor.updateGravity(event.values[0], event.values[1], event.values[2])
+            }
+            Sensor.TYPE_GYROSCOPE -> {
+                val delta = processor.onGyroSample(
+                    wxRaw = event.values[0],
+                    wyRaw = event.values[1],
+                    wzRaw = event.values[2],
+                    timestampNs = event.timestamp,
+                    prefs = prefsProvider(),
+                    isDragging = isDraggingProvider(),
+                )
+                if (delta.dx != 0 || delta.dy != 0) {
+                    onMoveDelta(delta.dx, delta.dy)
+                }
+            }
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 }

@@ -2,11 +2,14 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/bg_base"
+    android:background="@color/bg"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:paddingStart="14dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="14dp"
+    android:paddingBottom="12dp">
 
-    <!-- Top Status Bar -->
+    <!-- Top Bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -18,7 +21,7 @@
             android:id="@+id/statusDot"
             android:layout_width="10dp"
             android:layout_height="10dp"
-            android:background="@drawable/bg_dot" />
+            android:background="@drawable/bg_btn_primary" />
 
         <TextView
             android:id="@+id/tvStatus"
@@ -28,7 +31,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="未连接"
+            android:text="正在搜索电脑..."
             android:textColor="@color/text_primary"
             android:textSize="15sp"
             android:textStyle="bold" />
@@ -36,31 +39,37 @@
         <TextView
             android:id="@+id/btnSettings"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="8dp"
-            android:background="@drawable/bg_pill"
-            android:gravity="center"
-            android:paddingHorizontal="12dp"
-            android:text="调参"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
-
-        <TextView
-            android:id="@+id/btnSwitchView"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:background="@drawable/bg_pill_active"
-            android:gravity="center"
-            android:paddingHorizontal="14dp"
-            android:text="语音草稿"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_btn_surface"
+            android:paddingStart="12dp"
+            android:paddingTop="7dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="7dp"
+            android:text="设置"
             android:textColor="@color/text_primary"
             android:textSize="13sp"
             android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/btnSwitchMode"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_btn_primary"
+            android:paddingStart="13dp"
+            android:paddingTop="7dp"
+            android:paddingEnd="13dp"
+            android:paddingBottom="7dp"
+            android:text="语音草稿"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
     </LinearLayout>
 
-    <!-- View 1: Pair / Connect -->
+    <!-- View 1: Discovery & Zero-Typing Pairing -->
     <ScrollView
-        android:id="@+id/pairView"
+        android:id="@+id/pairContainer"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
@@ -69,15 +78,154 @@
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:paddingTop="6dp">
+            android:orientation="vertical">
 
+            <!-- Auto-reconnect banner when saved host exists -->
+            <LinearLayout
+                android:id="@+id/savedHostCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="16dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvSavedHostTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="上次连接的电脑"
+                    android:textColor="@color/text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvSavedHostSub"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:textColor="@color/text_muted"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnReconnectSaved"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1.3"
+                        android:background="@drawable/bg_btn_primary"
+                        android:gravity="center"
+                        android:padding="11dp"
+                        android:text="立即重连"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnForgetSaved"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_btn_surface"
+                        android:gravity="center"
+                        android:padding="11dp"
+                        android:text="换台电脑"
+                        android:textColor="@color/text_muted"
+                        android:textSize="14sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Waiting for PC Click-to-Allow Card -->
+            <LinearLayout
+                android:id="@+id/pendingApprovalCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="18dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvPendingHost"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="等待电脑端确认..."
+                    android:textColor="@color/green"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="请在电脑 AirRemote 窗口核对以下数字，并点击「允许并记住」："
+                    android:textColor="@color/text_muted"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/tvVerifyCode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@color/bg"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:letterSpacing="0.3"
+                    android:padding="14dp"
+                    android:text="0000"
+                    android:textColor="#FDE047"
+                    android:textSize="32sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/btnSwitchToPin"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1.3"
+                        android:background="@drawable/bg_btn_surface"
+                        android:gravity="center"
+                        android:padding="11dp"
+                        android:text="改用 4 位配对码"
+                        android:textColor="@color/text_primary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnCancelPair"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="0.8"
+                        android:background="@drawable/bg_btn_surface"
+                        android:gravity="center"
+                        android:padding="11dp"
+                        android:text="取消"
+                        android:textColor="#FCA5A5"
+                        android:textSize="13sp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- LAN Discovery List Card -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
-                android:padding="14dp">
+                android:padding="16dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -89,21 +237,24 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="局域网自动发现"
+                        android:text="同一 Wi-Fi 下的电脑"
                         android:textColor="@color/text_primary"
-                        android:textSize="15sp"
+                        android:textSize="16sp"
                         android:textStyle="bold" />
 
                     <TextView
-                        android:id="@+id/btnScan"
+                        android:id="@+id/btnScanNow"
                         android:layout_width="wrap_content"
-                        android:layout_height="34dp"
-                        android:background="@drawable/bg_pill_active"
-                        android:gravity="center"
-                        android:paddingHorizontal="12dp"
+                        android:layout_height="wrap_content"
+                        android:background="@drawable/bg_btn_surface"
+                        android:paddingStart="12dp"
+                        android:paddingTop="6dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="6dp"
                         android:text="重新扫描"
-                        android:textColor="@color/text_primary"
-                        android:textSize="13sp" />
+                        android:textColor="#93C5FD"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
                 <TextView
@@ -111,321 +262,277 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="点击下方发现的电脑，或在下方手动输入电脑局域网 IP。"
-                    android:textColor="@color/text_secondary"
+                    android:text="点一下搜到的电脑即可发起免密配对；请确保电脑已双击运行 AirRemote.exe。"
+                    android:textColor="@color/text_muted"
                     android:textSize="12sp" />
 
                 <LinearLayout
-                    android:id="@+id/discoveredContainer"
+                    android:id="@+id/hostListContainer"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="12dp"
                     android:orientation="vertical" />
+
+                <TextView
+                    android:id="@+id/tvPairError"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="#2A1519"
+                    android:padding="10dp"
+                    android:textColor="#FCA5A5"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
             </LinearLayout>
 
+            <!-- Fallback Manual IP & Backup PIN -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
                 android:background="@drawable/bg_card"
                 android:orientation="vertical"
-                android:padding="14dp">
+                android:padding="16dp">
 
                 <TextView
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="连接 Windows 11 电脑"
+                    android:text="手动连接（路由器拦截广播或远离电脑时）"
                     android:textColor="@color/text_primary"
-                    android:textSize="15sp"
+                    android:textSize="14sp"
                     android:textStyle="bold" />
 
-                <LinearLayout
+                <EditText
+                    android:id="@+id/etManualIp"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:orientation="horizontal">
-
-                    <EditText
-                        android:id="@+id/etHostIp"
-                        android:layout_width="0dp"
-                        android:layout_height="46dp"
-                        android:layout_marginEnd="8dp"
-                        android:layout_weight="1"
-                        android:background="@drawable/bg_pill"
-                        android:hint="电脑 IP（如 192.168.x.x）"
-                        android:inputType="textUri"
-                        android:paddingHorizontal="12dp"
-                        android:singleLine="true"
-                        android:textColor="@color/text_primary"
-                        android:textColorHint="@color/text_secondary"
-                        android:textSize="14sp" />
-
-                    <EditText
-                        android:id="@+id/etPort"
-                        android:layout_width="86dp"
-                        android:layout_height="46dp"
-                        android:background="@drawable/bg_pill"
-                        android:gravity="center"
-                        android:hint="27183"
-                        android:inputType="number"
-                        android:paddingHorizontal="8dp"
-                        android:singleLine="true"
-                        android:text="27183"
-                        android:textColor="@color/text_primary"
-                        android:textColorHint="@color/text_secondary"
-                        android:textSize="14sp" />
-                </LinearLayout>
-
-                <EditText
-                    android:id="@+id/etDeviceName"
-                    android:layout_width="match_parent"
-                    android:layout_height="46dp"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_pill"
-                    android:hint="本机名称"
-                    android:inputType="text"
-                    android:paddingHorizontal="12dp"
-                    android:singleLine="true"
+                    android:background="@color/bg"
+                    android:hint="电脑局域网 IP（例如 10.39.145.17）"
+                    android:inputType="textUri"
+                    android:padding="12dp"
                     android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_secondary"
-                    android:textSize="14sp" />
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="15sp" />
 
                 <EditText
-                    android:id="@+id/etPin"
+                    android:id="@+id/etBackupPin"
                     android:layout_width="match_parent"
-                    android:layout_height="52dp"
-                    android:layout_marginTop="10dp"
-                    android:background="@drawable/bg_pill"
-                    android:gravity="center"
-                    android:hint="输入电脑显示的 4 位配对码"
-                    android:imeOptions="actionGo"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:background="@color/bg"
+                    android:hint="可选：4 位配对码（留空则发电脑弹窗确认）"
                     android:inputType="number"
-                    android:letterSpacing="0.35"
                     android:maxLength="4"
-                    android:paddingHorizontal="12dp"
-                    android:singleLine="true"
+                    android:padding="12dp"
                     android:textColor="@color/text_primary"
-                    android:textColorHint="@color/text_secondary"
-                    android:textSize="20sp"
-                    android:textStyle="bold" />
+                    android:textColorHint="@color/text_muted"
+                    android:textSize="15sp" />
 
                 <TextView
-                    android:id="@+id/tvPairError"
+                    android:id="@+id/btnManualConnect"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
-                    android:textColor="@color/accent_red"
-                    android:textSize="13sp"
-                    android:visibility="gone" />
-
-                <Button
-                    android:id="@+id/btnConnect"
-                    android:layout_width="match_parent"
-                    android:layout_height="50dp"
-                    android:layout_marginTop="12dp"
-                    android:backgroundTint="@color/accent_blue"
-                    android:text="配对并开始遥控"
-                    android:textColor="@color/text_primary"
-                    android:textSize="15sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/btnUseUsbLocal"
-                    android:layout_width="wrap_content"
-                    android:layout_height="34dp"
-                    android:layout_gravity="end"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_btn_surface"
                     android:gravity="center"
-                    android:paddingHorizontal="8dp"
-                    android:text="USB 调试通道 (127.0.0.1)"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp" />
+                    android:padding="12dp"
+                    android:text="连接此电脑"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
     </ScrollView>
 
     <!-- View 2: Remote Control -->
     <LinearLayout
-        android:id="@+id/remoteView"
+        android:id="@+id/remoteContainer"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:orientation="vertical"
         android:visibility="gone">
 
-        <!-- Quick Controls -->
+        <!-- Gyro Controls -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:paddingBottom="10dp">
+            android:layout_marginBottom="10dp"
+            android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/btnGyroToggle"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_pill_active"
+                android:layout_height="wrap_content"
+                android:layout_weight="1.2"
+                android:background="@drawable/bg_btn_surface"
                 android:gravity="center"
-                android:text="体感：开"
+                android:padding="10dp"
+                android:text="体感空鼠：开"
+                android:textColor="#BBF7D0"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnRecenter"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_surface"
+                android:gravity="center"
+                android:padding="10dp"
+                android:text="暂停 / 回正"
                 android:textColor="@color/text_primary"
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/btnPauseRecenter"
-                android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:text="暂停 / 回正"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp" />
-
-            <TextView
                 android:id="@+id/btnCalibrate"
                 android:layout_width="0dp"
-                android:layout_height="40dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_pill"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="0.9"
+                android:background="@drawable/bg_btn_surface"
                 android:gravity="center"
+                android:padding="10dp"
                 android:text="静止校准"
                 android:textColor="@color/text_primary"
-                android:textSize="13sp" />
+                android:textSize="13sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Touchpad + Right Scroll Strip -->
+        <!-- Center Split: Touchpad + Scroll Strip -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
             android:orientation="horizontal">
 
-            <com.airremote.ui.TouchpadView
-                android:id="@+id/touchpadView"
+            <FrameLayout
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_card">
+                android:layout_weight="1">
+
+                <com.airremote.ui.TouchpadView
+                    android:id="@+id/touchpadView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/bg_touchpad" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_gravity="center"
+                    android:clickable="false"
+                    android:focusable="false"
                     android:gravity="center"
                     android:orientation="vertical"
                     android:padding="16dp">
 
                     <TextView
-                        android:id="@+id/tvPadStatus"
+                        android:id="@+id/tvPadState"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:gravity="center"
                         android:text="空鼠就绪 · 单指滑屏微调"
-                        android:textColor="@color/text_primary"
+                        android:textColor="#CBD5E1"
                         android:textSize="15sp"
                         android:textStyle="bold" />
 
                     <TextView
-                        android:id="@+id/tvPadHint"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="6dp"
                         android:gravity="center"
-                        android:text="物理音量减：左键 / 长按拖拽\n物理音量加：右键（可在调参切换为回正）\n轻点触控板：左键 · 双指轻点：右键"
-                        android:textColor="@color/text_secondary"
+                        android:text="实体音量减 = 左键/按住拖拽 · 音量加 = 右键"
+                        android:textColor="@color/text_muted"
                         android:textSize="12sp" />
                 </LinearLayout>
-            </com.airremote.ui.TouchpadView>
+            </FrameLayout>
 
             <com.airremote.ui.ScrollStripView
                 android:id="@+id/scrollStripView"
                 android:layout_width="56dp"
                 android:layout_height="match_parent"
-                android:background="@drawable/bg_card">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center"
-                    android:gravity="center"
-                    android:lineSpacingExtra="6dp"
-                    android:text="▲\n滚\n轮\n▼"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp" />
-            </com.airremote.ui.ScrollStripView>
+                android:layout_marginStart="10dp"
+                android:background="@drawable/bg_card" />
         </LinearLayout>
 
-        <!-- Bottom Action Row -->
+        <!-- Bottom Thumb Deck -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="96dp"
+            android:layout_height="122dp"
             android:layout_marginTop="10dp"
             android:orientation="horizontal">
 
             <LinearLayout
-                android:id="@+id/btnLeft"
+                android:id="@+id/btnScreenLeft"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginEnd="8dp"
-                android:layout_weight="1.7"
-                android:background="@drawable/bg_pill"
+                android:layout_weight="1.5"
+                android:background="@drawable/bg_btn_surface"
                 android:gravity="center"
                 android:orientation="vertical"
-                android:padding="8dp">
+                android:padding="10dp">
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="左键 / 按住拖拽"
                     android:textColor="@color/text_primary"
-                    android:textSize="15sp"
+                    android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/tvLeftSub"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="3dp"
-                    android:text="按住期间自动降速防抖"
-                    android:textColor="@color/text_secondary"
+                    android:layout_marginTop="4dp"
+                    android:text="拖拽自动降速防抖"
+                    android:textColor="#93C5FD"
                     android:textSize="11sp" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/btnDragLock"
+            <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginEnd="8dp"
+                android:layout_marginStart="10dp"
                 android:layout_weight="1"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:text="锁定\n拖拽"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/btnRight"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1.1"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:text="右键"
-                android:textColor="@color/text_primary"
-                android:textSize="15sp"
-                android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/btnDragLock"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_surface"
+                    android:gravity="center"
+                    android:text="锁定拖拽"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnScreenRight"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_marginTop="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_surface"
+                    android:gravity="center"
+                    android:text="右键"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
         </LinearLayout>
     </LinearLayout>
 
-    <!-- View 3: Voice Dictation Draft -->
+    <!-- View 3: Voice Draft -->
     <LinearLayout
-        android:id="@+id/draftView"
+        android:id="@+id/draftContainer"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
@@ -441,102 +548,111 @@
             android:orientation="horizontal"
             android:padding="12dp">
 
-            <LinearLayout
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="目标窗口："
+                android:textColor="@color/text_muted"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tvTargetWindow"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="将发送至电脑前台窗口（草稿页已恢复系统音量键）"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
-
-                <TextView
-                    android:id="@+id/tvTargetWindow"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:ellipsize="end"
-                    android:maxLines="2"
-                    android:text="获取中..."
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="读取中..."
+                android:textColor="@color/text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnRefreshTarget"
                 android:layout_width="wrap_content"
-                android:layout_height="34dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
-                android:background="@drawable/bg_pill"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
+                android:background="@drawable/bg_btn_surface"
+                android:paddingStart="10dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="4dp"
                 android:text="刷新"
                 android:textColor="@color/text_primary"
                 android:textSize="12sp" />
         </LinearLayout>
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="使用任意手机输入法语音听写并校对。按键盘回车只换行，点「确认发送」才写入电脑。"
+            android:textColor="@color/text_muted"
+            android:textSize="12sp" />
+
         <EditText
             android:id="@+id/etDraft"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:layout_weight="1"
             android:background="@drawable/bg_card"
             android:gravity="top|start"
-            android:hint="使用手机输入法（小艺 / 微信输入法）语音听写并校对错别字。\n键盘回车仅换行，只有点击下方「确认发送」才会写入电脑。"
+            android:hint="在这里语音听写或编辑指令..."
             android:imeOptions="flagNoEnterAction"
             android:inputType="textMultiLine|textCapSentences"
             android:padding="14dp"
             android:textColor="@color/text_primary"
-            android:textColorHint="@color/text_secondary"
+            android:textColorHint="@color/text_muted"
             android:textSize="16sp" />
 
-        <!-- Submit mode selector -->
+        <!-- Submit Mode Row -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="10dp"
+            android:layout_marginTop="8dp"
             android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/modeEnter"
+                android:id="@+id/btnModeEnter"
                 android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:background="@drawable/bg_pill_active"
+                android:background="@drawable/bg_btn_primary"
                 android:gravity="center"
-                android:text="粘贴 + 回车"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp" />
+                android:padding="9dp"
+                android:text="粘贴+回车"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/modeCtrlEnter"
+                android:id="@+id/btnModeCtrlEnter"
                 android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_marginEnd="6dp"
-                android:layout_weight="1.15"
-                android:background="@drawable/bg_pill"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1.2"
+                android:background="@drawable/bg_btn_surface"
                 android:gravity="center"
-                android:text="粘贴 + Ctrl+Enter"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp" />
+                android:padding="9dp"
+                android:text="粘贴+Ctrl+Enter"
+                android:textColor="@color/text_muted"
+                android:textSize="12sp"
+                android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/modePasteOnly"
+                android:id="@+id/btnModePasteOnly"
                 android:layout_width="0dp"
-                android:layout_height="36dp"
-                android:layout_weight="0.85"
-                android:background="@drawable/bg_pill"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="0.8"
+                android:background="@drawable/bg_btn_surface"
                 android:gravity="center"
+                android:padding="9dp"
                 android:text="仅粘贴"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp" />
+                android:textColor="@color/text_muted"
+                android:textSize="12sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <TextView
@@ -544,48 +660,55 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:background="@drawable/bg_pill_warn"
+            android:background="@drawable/bg_card"
             android:padding="10dp"
-            android:textColor="@color/text_primary"
             android:textSize="13sp"
             android:visibility="gone" />
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="52dp"
+            android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
             android:orientation="horizontal">
 
             <TextView
                 android:id="@+id/btnClearDraft"
-                android:layout_width="68dp"
-                android:layout_height="match_parent"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pill"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="0.7"
+                android:background="@drawable/bg_btn_surface"
                 android:gravity="center"
+                android:padding="13dp"
                 android:text="清空"
-                android:textColor="@color/text_secondary"
-                android:textSize="13sp" />
+                android:textColor="@color/text_primary"
+                android:textSize="14sp"
+                android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/btnBackRemote"
-                android:layout_width="86dp"
-                android:layout_height="match_parent"
-                android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_pill"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_btn_surface"
                 android:gravity="center"
+                android:padding="13dp"
                 android:text="返回遥控"
                 android:textColor="@color/text_primary"
-                android:textSize="13sp" />
+                android:textSize="14sp"
+                android:textStyle="bold" />
 
-            <Button
+            <TextView
                 android:id="@+id/btnConfirmSend"
                 android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_weight="1"
-                android:backgroundTint="@color/accent_blue"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1.4"
+                android:background="@drawable/bg_btn_green"
+                android:gravity="center"
+                android:padding="13dp"
                 android:text="确认发送"
-                android:textColor="@color/text_primary"
+                android:textColor="@color/green_dark"
                 android:textSize="15sp"
                 android:textStyle="bold" />
         </LinearLayout>

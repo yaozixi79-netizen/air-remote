@@ -1,4 +1,4 @@
-"""Session state machine, pairing token store, event coalescing, and watchdog."""
+"""Session state machine, host identity, pairing store, event coalescing, and watchdog."""
 
 from __future__ import annotations
 
@@ -33,6 +33,16 @@ class ActivePin:
     expires_at: float
 
 
+@dataclass(frozen=True)
+class PendingPairRequest:
+    request_id: str
+    device_name: str
+    device_model: str
+    remote_ip: str
+    verify_code: str
+    expires_at: float
+
+
 def default_storage_path() -> Path:
     appdata = os.environ.get("APPDATA")
     if appdata:
@@ -41,7 +51,7 @@ def default_storage_path() -> Path:
 
 
 class PairingStore:
-    """Manages one-time pairing PINs and the single persisted paired device token."""
+    """Manages stable host ID, interactive approval requests, one-time PINs, and paired token."""
 
     def __init__(
         self,
@@ -49,10 +59,17 @@ class PairingStore:
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._path = storage_path or default_storage_path()
+        self._host_path = self._path.parent / "host.json"
         self._clock = clock
         self._active_pin: ActivePin | None = None
+        self._pending_request: PendingPairRequest | None = None
         self._paired: PairedDevice | None = None
+        self._host_id: str = self._load_or_create_host_id()
         self._load()
+
+    @property
+    def host_id(self) -> str:
+        return self._host_id
 
     @property
     def paired_device(self) -> PairedDevice | None:
@@ -64,10 +81,70 @@ class PairingStore:
             self._active_pin = None
         return self._active_pin
 
+    @property
+    def pending_request(self) -> PendingPairRequest | None:
+        if self._pending_request and self._clock() > self._pending_request.expires_at:
+            self._pending_request = None
+        return self._pending_request
+
+    def pin_remaining_seconds(self) -> int:
+        pin = self.active_pin
+        if not pin:
+            return 0
+        return max(0, int(round(pin.expires_at - self._clock())))
+
     def generate_pin(self, ttl_seconds: float = 120.0) -> ActivePin:
         pin = f"{secrets.randbelow(10000):04d}"
         self._active_pin = ActivePin(pin=pin, expires_at=self._clock() + ttl_seconds)
         return self._active_pin
+
+    def create_pending_request(
+        self,
+        device_name: str,
+        device_model: str = "",
+        remote_ip: str = "",
+        ttl_seconds: float = 60.0,
+    ) -> PendingPairRequest:
+        safe_name = (device_name or "Android Phone").strip()[:64] or "Android Phone"
+        safe_model = (device_model or "").strip()[:64]
+        req = PendingPairRequest(
+            request_id=secrets.token_hex(8),
+            device_name=safe_name,
+            device_model=safe_model,
+            remote_ip=(remote_ip or "").strip()[:64],
+            verify_code=f"{secrets.randbelow(10000):04d}",
+            expires_at=self._clock() + ttl_seconds,
+        )
+        self._pending_request = req
+        return req
+
+    def approve_pending_request(self, request_id: str) -> PairedDevice | None:
+        current = self.pending_request
+        if current is None or not secrets.compare_digest(current.request_id, request_id):
+            return None
+        self._pending_request = None
+        self._active_pin = None
+        label = current.device_name
+        if current.device_model and current.device_model.lower() not in label.lower():
+            label = f"{label} ({current.device_model})"
+        device = PairedDevice(
+            device_id=secrets.token_hex(8),
+            device_name=label[:64],
+            token=secrets.token_urlsafe(32),
+            paired_at=self._clock(),
+        )
+        self._paired = device
+        self._save()
+        return device
+
+    def reject_pending_request(self, request_id: str) -> bool:
+        current = self._pending_request
+        if current is None:
+            return False
+        if not secrets.compare_digest(current.request_id, request_id):
+            return False
+        self._pending_request = None
+        return True
 
     def verify_and_consume_pin(self, pin: str, device_name: str) -> PairedDevice | None:
         current = self.active_pin
@@ -77,9 +154,9 @@ class PairingStore:
         if not secrets.compare_digest(pin_clean, current.pin):
             return None
 
-        # One-time PIN is invalidated immediately upon successful match.
         self._active_pin = None
-        safe_name = (device_name or "Mobile Device").strip()[:64] or "Mobile Device"
+        self._pending_request = None
+        safe_name = (device_name or "Android Phone").strip()[:64] or "Android Phone"
         device = PairedDevice(
             device_id=secrets.token_hex(8),
             device_name=safe_name,
@@ -100,11 +177,32 @@ class PairingStore:
     def unpair(self) -> None:
         self._paired = None
         self._active_pin = None
+        self._pending_request = None
         try:
             if self._path.exists():
                 self._path.unlink()
         except OSError:
             pass
+
+    def _load_or_create_host_id(self) -> str:
+        try:
+            if self._host_path.exists():
+                raw = json.loads(self._host_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict) and raw.get("host_id"):
+                    return str(raw["host_id"])
+        except (OSError, ValueError, TypeError):
+            pass
+
+        new_id = secrets.token_hex(8)
+        try:
+            self._host_path.parent.mkdir(parents=True, exist_ok=True)
+            self._host_path.write_text(
+                json.dumps({"host_id": new_id}, indent=2),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+        return new_id
 
     def _load(self) -> None:
         if not self._path.exists():
@@ -114,7 +212,7 @@ class PairingStore:
             if isinstance(raw, dict) and raw.get("token") and raw.get("device_id"):
                 self._paired = PairedDevice(
                     device_id=str(raw["device_id"]),
-                    device_name=str(raw.get("device_name", "Mobile Device")),
+                    device_name=str(raw.get("device_name", "Android Phone")),
                     token=str(raw["token"]),
                     paired_at=float(raw.get("paired_at", 0.0)),
                 )
@@ -132,7 +230,10 @@ class PairingStore:
                 "token": self._paired.token,
                 "paired_at": self._paired.paired_at,
             }
-            self._path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
         except OSError:
             pass
 
@@ -257,14 +358,13 @@ class RemoteSessionController:
         if not isinstance(msg_type, str):
             return {"type": "error", "code": "INVALID_MESSAGE", "message": "消息格式无效。"}
 
-        # Strict monotonic sequence check when seq is provided
         if "seq" in msg:
             try:
                 seq = int(msg["seq"])
             except (TypeError, ValueError):
                 return {"type": "error", "code": "INVALID_SEQ", "message": "序号无效。"}
             if seq <= self._last_seq:
-                return None  # Drop stale/replayed message silently
+                return None
             self._last_seq = seq
 
         self._last_activity_mono = self._mono()
@@ -285,7 +385,7 @@ class RemoteSessionController:
                 return {
                     "type": "error",
                     "code": "PAUSED",
-                    "message": "电脑端已暂停遥控，请在托盘恢复后再试。",
+                    "message": "电脑端已暂停遥控，请在桌面软件恢复后再试。",
                 }
             return None
 
@@ -379,7 +479,6 @@ class RemoteSessionController:
                 "message": "缺少请求编号。",
             }
 
-        # Idempotent replay guard: never execute same requestId twice.
         if request_id in self._processed_requests:
             return self._processed_requests[request_id]
 

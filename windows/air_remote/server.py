@@ -1,4 +1,4 @@
-"""Async WebSocket, HTTPS Web prototype, and UDP LAN discovery server."""
+"""Async WebSocket, interactive pairing approval, and UDP LAN discovery server."""
 
 from __future__ import annotations
 
@@ -9,12 +9,11 @@ import secrets
 import socket
 import ssl
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from aiohttp import WSMsgType, web
 
-from .certs import ensure_local_https_cert
-from .protocol import PairingStore, RemoteSessionController
+from .protocol import PairingStore, PendingPairRequest, RemoteSessionController
 
 logger = logging.getLogger("air_remote.server")
 
@@ -22,6 +21,7 @@ DEFAULT_UDP_PORT = 27182
 DEFAULT_WS_PORT = 27183
 DEFAULT_HTTPS_PORT = 27184
 DISCOVER_MAGIC = b"AIR_REMOTE_DISCOVER"
+PROTOCOL_VERSION = 2
 
 
 def rank_lan_ips(candidates: list[str]) -> list[str]:
@@ -39,18 +39,15 @@ def rank_lan_ips(candidates: list[str]) -> list[str]:
         if len(parts) != 4:
             return (9, ip)
         try:
-            a, b, c, d = (int(p) for p in parts)
+            a, b, _c, d = (int(p) for p in parts)
         except ValueError:
             return (9, ip)
-        # Deprioritize TUN/Fake-IP (198.18.0.0/15), CGNAT/VPN (100.64.0.0/10), Radmin (26.x)
         if a == 198 and b in (18, 19):
             return (8, ip)
         if a == 26 or (a == 100 and 64 <= b <= 127):
             return (7, ip)
-        # Typical private LAN subnets
         is_rfc1918 = (a == 192 and b == 168) or a == 10 or (a == 172 and 16 <= b <= 31)
         if is_rfc1918:
-            # Host-side virtual bridges (WSL/Hyper-V/VMware) very commonly end in .1
             if d == 1:
                 return (4, ip)
             if a == 192 and b == 168:
@@ -101,13 +98,16 @@ class _UdpDiscoveryProtocol(asyncio.DatagramProtocol):
             return
         if data.strip() != DISCOVER_MAGIC:
             return
+        # Refresh LAN IPs dynamically in case Wi-Fi changed
+        self._server.lan_ips = get_lan_ips()
         payload = json.dumps(
             {
                 "service": "air-remote",
+                "protocolVersion": PROTOCOL_VERSION,
+                "hostId": self._server.pairing_store.host_id,
                 "name": socket.gethostname(),
                 "ips": self._server.lan_ips,
                 "wsPort": self._server.ws_port,
-                "httpsPort": self._server.https_port,
             },
             ensure_ascii=False,
         ).encode("utf-8")
@@ -118,7 +118,7 @@ class _UdpDiscoveryProtocol(asyncio.DatagramProtocol):
 
 
 class AirRemoteServer:
-    """Runs LAN WebSocket control, HTTPS web prototype, UDP discovery, and watchdog."""
+    """Runs LAN WebSocket control, interactive pairing approval, UDP discovery, and watchdog."""
 
     def __init__(
         self,
@@ -128,9 +128,11 @@ class AirRemoteServer:
         ws_port: int = DEFAULT_WS_PORT,
         https_port: int = DEFAULT_HTTPS_PORT,
         udp_port: int = DEFAULT_UDP_PORT,
-        enable_https: bool = True,
+        enable_https: bool = False,
         enable_udp: bool = True,
         cert_dir: Path | None = None,
+        pair_request_timeout_s: float = 60.0,
+        on_pair_request: Callable[[PendingPairRequest | None], None] | None = None,
     ) -> None:
         self.controller = controller
         self.pairing_store = pairing_store
@@ -141,6 +143,8 @@ class AirRemoteServer:
         self.enable_https = enable_https
         self.enable_udp = enable_udp
         self.cert_dir = cert_dir
+        self.pair_request_timeout_s = pair_request_timeout_s
+        self._on_pair_request = on_pair_request
         self.lan_ips = get_lan_ips()
 
         self._app = self._build_app()
@@ -152,11 +156,14 @@ class AirRemoteServer:
         self._active_ws: web.WebSocketResponse | None = None
         self._active_ws_session: str | None = None
 
+        self._pending_pair_id: str | None = None
+        self._pending_pair_future: asyncio.Future[bool] | None = None
+
     def _build_app(self) -> web.Application:
         app = web.Application()
         app.router.add_get("/api/info", self._handle_info)
         app.router.add_get("/ws", self._handle_ws)
-        if self.web_dir and self.web_dir.exists():
+        if self.enable_https and self.web_dir and self.web_dir.exists():
             app.router.add_get("/", self._handle_index)
             app.router.add_static("/static", self.web_dir, show_index=False)
         return app
@@ -171,6 +178,8 @@ class AirRemoteServer:
             self.ws_port = int(self._ws_site._server.sockets[0].getsockname()[1])
 
         if self.enable_https:
+            from .certs import ensure_local_https_cert
+
             cert_path, key_path = ensure_local_https_cert(self.lan_ips, cert_dir=self.cert_dir)
             ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ssl_ctx.load_cert_chain(str(cert_path), str(key_path))
@@ -203,6 +212,7 @@ class AirRemoteServer:
         self._watchdog_task = asyncio.create_task(self._watchdog_loop())
 
     async def stop(self) -> None:
+        self.resolve_pair_request(self._pending_pair_id or "", approved=False)
         if self._watchdog_task:
             self._watchdog_task.cancel()
             try:
@@ -221,6 +231,22 @@ class AirRemoteServer:
         if self._runner:
             await self._runner.cleanup()
             self._runner = None
+
+    def resolve_pair_request(self, request_id: str, approved: bool) -> bool:
+        """Called by desktop GUI/tray when user clicks Allow or Reject on a pending pair prompt."""
+        if (
+            not request_id
+            or self._pending_pair_id != request_id
+            or self._pending_pair_future is None
+            or self._pending_pair_future.done()
+        ):
+            return False
+        self._pending_pair_future.set_result(bool(approved))
+        return True
+
+    def _notify_pair_ui(self, req: PendingPairRequest | None) -> None:
+        if self._on_pair_request:
+            self._on_pair_request(req)
 
     async def disconnect_active_client(self) -> None:
         ws = self._active_ws
@@ -257,9 +283,11 @@ class AirRemoteServer:
         return web.json_response(
             {
                 "service": "air-remote",
+                "protocolVersion": PROTOCOL_VERSION,
+                "hostId": self.pairing_store.host_id,
                 "name": socket.gethostname(),
+                "ips": self.lan_ips,
                 "wsPort": self.ws_port,
-                "httpsPort": self.https_port,
                 "paired": self.pairing_store.paired_device is not None,
                 "connected": self.controller.active_session_id is not None,
                 "paused": self.controller.paused,
@@ -277,12 +305,56 @@ class AirRemoteServer:
             except OSError:
                 pass
 
+    async def _await_interactive_approval(
+        self,
+        ws: web.WebSocketResponse,
+        req: PendingPairRequest,
+    ) -> tuple[bool, str]:
+        """Wait for desktop approval, client cancel/close, or timeout."""
+        # Supersede any prior pending approval so there is no popup spam
+        if self._pending_pair_future and not self._pending_pair_future.done():
+            self._pending_pair_future.set_result(False)
+
+        loop = asyncio.get_running_loop()
+        decision_future: asyncio.Future[bool] = loop.create_future()
+        self._pending_pair_id = req.request_id
+        self._pending_pair_future = decision_future
+        self._notify_pair_ui(req)
+
+        approved = False
+        recv_task = asyncio.create_task(ws.receive())
+        try:
+            done, pending = await asyncio.wait(
+                {decision_future, recv_task},
+                timeout=self.pair_request_timeout_s,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):
+                    pass
+
+            if decision_future in done:
+                approved = bool(decision_future.result())
+                return approved, ("OK" if approved else "PAIR_REJECTED")
+            if recv_task in done:
+                return False, "PAIR_CANCELLED"
+            return False, "PAIR_TIMEOUT"
+        finally:
+            if self._pending_pair_id == req.request_id:
+                self._pending_pair_id = None
+                self._pending_pair_future = None
+                if not approved:
+                    self.pairing_store.reject_pending_request(req.request_id)
+                self._notify_pair_ui(None)
+
     async def _handle_ws(self, request: web.Request) -> web.WebSocketResponse:
         self._enable_tcp_nodelay(request)
         ws = web.WebSocketResponse(max_msg_size=128 * 1024, autoping=True)
         await ws.prepare(request)
 
-        # Require first frame to be pair or auth within 10s
         try:
             first_raw = await asyncio.wait_for(ws.receive(), timeout=10.0)
         except asyncio.TimeoutError:
@@ -303,10 +375,50 @@ class AirRemoteServer:
 
         msg_type = first_msg.get("type")
         issued_token: str | None = None
-        if msg_type == "pair":
+        device = None
+
+        if msg_type == "pair_request":
+            remote_ip = request.remote or ""
+            req = self.pairing_store.create_pending_request(
+                device_name=str(first_msg.get("deviceName", "Android Phone")),
+                device_model=str(first_msg.get("deviceModel", "")),
+                remote_ip=remote_ip,
+                ttl_seconds=self.pair_request_timeout_s,
+            )
+            await ws.send_json(
+                {
+                    "type": "pair_pending",
+                    "requestId": req.request_id,
+                    "verifyCode": req.verify_code,
+                    "hostName": socket.gethostname(),
+                    "expiresIn": int(self.pair_request_timeout_s),
+                }
+            )
+            approved, code = await self._await_interactive_approval(ws, req)
+            if not approved:
+                if not ws.closed:
+                    reason = {
+                        "PAIR_REJECTED": "电脑端拒绝了连接请求。",
+                        "PAIR_TIMEOUT": "电脑端未在 60 秒内确认，请重试。",
+                        "PAIR_CANCELLED": "手机已取消配对。",
+                    }.get(code, "配对未通过。")
+                    await ws.send_json({"type": "auth_error", "code": code, "message": reason})
+                    await ws.close()
+                return ws
+
+            device = self.pairing_store.approve_pending_request(req.request_id)
+            if device is None:
+                await ws.send_json(
+                    {"type": "auth_error", "code": "PAIR_EXPIRED", "message": "配对请求已过期，请重试。"}
+                )
+                await ws.close()
+                return ws
+            issued_token = device.token
+
+        elif msg_type == "pair":
             device = self.pairing_store.verify_and_consume_pin(
                 pin=str(first_msg.get("pin", "")),
-                device_name=str(first_msg.get("deviceName", "Mobile Browser")),
+                device_name=str(first_msg.get("deviceName", "Android Phone")),
             )
             if device is None:
                 await ws.send_json(
@@ -319,6 +431,7 @@ class AirRemoteServer:
                 await ws.close()
                 return ws
             issued_token = device.token
+
         elif msg_type == "auth":
             device = self.pairing_store.verify_token(str(first_msg.get("token", "")))
             if device is None:
@@ -326,7 +439,7 @@ class AirRemoteServer:
                     {
                         "type": "auth_error",
                         "code": "INVALID_TOKEN",
-                        "message": "配对凭据已失效，请重新输入配对码。",
+                        "message": "配对凭据已失效，请重新配对。",
                     }
                 )
                 await ws.close()
@@ -338,7 +451,7 @@ class AirRemoteServer:
             await ws.close()
             return ws
 
-        # Enforce single active controller in v1
+        # Enforce single active controller
         if self._active_ws and not self._active_ws.closed:
             try:
                 await self._active_ws.close(code=4002, message=b"Replaced by new connection")
@@ -353,6 +466,7 @@ class AirRemoteServer:
         auth_ok: dict[str, Any] = {
             "type": "auth_ok",
             "sessionId": session_id,
+            "hostId": self.pairing_store.host_id,
             "hostName": socket.gethostname(),
             "deviceName": device.device_name,
             "paused": self.controller.paused,

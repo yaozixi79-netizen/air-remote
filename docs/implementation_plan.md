@@ -152,7 +152,7 @@ sequenceDiagram
 
 ## 拟建项目目录与变更计划 (Proposed Changes)
 
-所有代码新建于默认项目目录 `C:\Users\13034\.gemini\antigravity\scratch\air-remote`（执行阶段建议将其设为工作区）。
+所有代码位于当前工作区 `D:\air-remote`。
 
 ### 组件一：Windows 11 接收端 (`windows/`)
 
@@ -217,7 +217,7 @@ sequenceDiagram
 ## 验证与验收计划 (Verification Plan)
 
 ### 自动化测试 (`pytest` + JUnit)
-1. **Windows 端单元测试**（命令：`cd C:\Users\13034\.gemini\antigravity\scratch\air-remote\windows; python -m pytest -v`）：
+1. **Windows 端单元测试**（命令：`cd D:\air-remote\windows; .\.venv\Scripts\python.exe -m pytest -v`）：
    - 协议顺序校验：验证相邻 `move` 合并不会跨越 `btn down/up` 或 `text_submit`。
    - 看门狗测试：模拟断线超过 `1.0s`，断言强制触发 `mouse_button("left", False)` 且拒绝旧会话后续消息。
    - 配对安全测试：验证过期配对码、重复使用配对码、错误 Token、解除配对后重连均被拒绝。

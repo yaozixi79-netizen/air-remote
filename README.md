@@ -1,31 +1,53 @@
-﻿# AirRemote — 华为 P50 Pro 遥控 Windows 11 电脑
+﻿# AirRemote — Windows 独立桌面端 + 全安卓空鼠与语音遥控器
 
-将现有华为 P50 Pro（HarmonyOS 4.2）变成 Windows 11 的局域网无线空鼠 + 触控板 + 语音校对发送器。
+直接拿任意安卓手机（Android 8.0+ / 鸿蒙 2–4）作为 Windows 11 的局域网无线空鼠、触控板、滚轮与语音指令发送器。
 
-## 快速启动（阶段 1：Windows 接收端 + 手机网页极速体验版）
+## 直接可用的成品软件（位于 `D:\air-remote\dist\`）
 
-1. 在 PowerShell 中运行：
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File "D:\air-remote\windows\start.ps1"
-   ```
-   （如果不想要系统托盘图标，可追加 `--no-tray`。）
-2. 控制台会打印本机局域网 HTTPS 地址（优先显示真实 Wi-Fi/有线局域网地址，例如 `https://10.39.145.17:27184`）以及 **4 位一次性配对码**。
-3. 确保华为 P50 Pro 与电脑在同一 Wi-Fi 下，用手机浏览器打开该地址：
-   - 首次打开本地自签 HTTPS 页面时，点 **“高级 → 继续前往”**（浏览器需在 HTTPS 下才会开放陀螺仪传感器）。
-   - 输入 4 位配对码即可连通并开始试手感。
+1. **Windows 桌面软件**：`D:\air-remote\dist\AirRemote.exe`（22.32 MB，无黑框单文件，双击即用，不依赖 Python）
+2. **全安卓通用安装包**：`D:\air-remote\dist\AirRemote-android.apk`（4.82 MB，适配所有主流品牌安卓机，零相机/定位/录音权限）
 
-## 常见排查
-- **手机打不开页面**：通常是 Windows 防火墙拦截了专用网络入站，在管理员 PowerShell 中放行：
-  ```powershell
-  New-NetFirewallRule -DisplayName "AirRemote LAN" -Direction Inbound -Protocol TCP -LocalPort 27183,27184 -Action Allow -Profile Private
-  New-NetFirewallRule -DisplayName "AirRemote Discovery" -Direction Inbound -Protocol UDP -LocalPort 27182 -Action Allow -Profile Private
-  ```
-- **高权限 IDE/终端无法输入**：Windows UIPI 禁止普通权限进程向管理员权限窗口注入输入；如目标 IDE 以管理员身份运行，请以同样权限启动 `start.ps1`。
-- **空鼠方向反了或太灵敏**：点手机页右上角 **「调参」**，可实时调灵敏度、拖拽防抖降速、死区、反转 X/Y 轴及切换 Gamma 水平轴。
+---
 
-## 运行自动化测试
+## 三步极速配对与使用
+
+1. **启动电脑端**：双击运行 `D:\air-remote\dist\AirRemote.exe`（关闭窗口自动最小化到右下角托盘继续运行；右键托盘可彻底退出）。
+2. **安装并打开手机 App**：将 `AirRemote-android.apk` 发送到安卓手机安装，确保手机与电脑连在**同一 Wi-Fi**。
+3. **零输入一键配对**：
+   - 打开手机 App 自动扫描同一 Wi-Fi 下的电脑，首页直接显示电脑卡片；
+   - **点一下电脑卡片** → 手机与电脑窗口同时显示 4 位核对数字 → 电脑上点 **「允许并记住」** 瞬间连通；
+   - 以后再打开 App 将自动秒连（即使路由器给电脑换了新 IP，也能按 `hostId` 自动找回重连）；
+   - *备用方式*：如果离开电脑不想走回去点「允许」，可直接点「改用 4 位配对码」输入电脑窗口常驻的 4 位码；如果路由器拦截广播，可在底部手动填一次电脑 IP。
+
+---
+
+## 操控说明
+
+- **空鼠移动**：手腕自然转动即移动光标（重力投影算法支持平拿/斜拿/竖拿）；点「暂停/回正」可调整手腕姿势不跳光标；点「静止校准」消除漂移。
+- **点击与拖拽（三种方式任选）**：
+  - **实体音量减**：短按 = 左键单击，**长按 + 转手腕 = 拖动窗口/框选**（拖拽时自动降速防抖），松开即放下；
+  - **实体音量加**：右键单击；
+  - **屏幕按钮**：底部大号「左键/按住拖拽」「锁定拖拽」「右键」；
+  - **触控板微调 & 滚轮**：大面积触控区单指滑屏精细微调、轻点左键、双指轻点右键、双指滑动或右侧滚轮条上下翻页。
+- **语音听写安全发送**：点右上角「语音草稿」→ 自动暂停体感并交还音量键给系统，顶部显示电脑前台窗口名 → 用任意手机输入法（搜狗/讯飞/微信/百度/小艺/Gboard）语音听写并修改错字 → 点「确认发送」原子粘贴写入电脑并提交（支持切换 `粘贴+回车` / `粘贴+Ctrl+Enter` / `仅粘贴`）。
+
+---
+
+## 常见问题排查
+
+- **手机搜不到电脑**：点击 `AirRemote.exe` 界面的 **「一键放行防火墙」** 按钮（放行专用网络 TCP 27183 与 UDP 27182），确认手机和电脑在同一局域网且未开启访客隔离。
+- **高权限 IDE/终端无法输入**：Windows UIPI 禁止普通权限程序向管理员窗口注入输入；如目标 IDE 以管理员身份运行，请右键 `AirRemote.exe`「以管理员身份运行」。
+
+---
+
+## 开发者重新构建命令
+
 ```powershell
+# 1. 运行 Windows 端测试 & 重新打包 AirRemote.exe
 cd D:\air-remote\windows
 .\.venv\Scripts\python.exe -m pytest -v
-```
+powershell -ExecutionPolicy Bypass -File D:\air-remote\windows\build_exe.ps1
 
+# 2. 运行 Android 端单测 & 重新打包 AirRemote-android.apk
+powershell -ExecutionPolicy Bypass -File D:\air-remote\android\build_apk.ps1
+```

@@ -1,8 +1,14 @@
 # Python / Windows receiver
 windows/.venv/
+windows/build/
+windows/assets/*.ico
 **/__pycache__/
 **/.pytest_cache/
 *.pyc
+
+# Local portable toolchain & built binaries (published via GitHub Releases)
+.toolchain/
+dist/
 
 # Android / Gradle
 android/local.properties
