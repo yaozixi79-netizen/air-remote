@@ -16,8 +16,8 @@ from tests.test_protocol import FakeInputBackend
 
 
 def test_rank_lan_ips_prefers_real_lan_over_tun_and_wsl() -> None:
-    ranked = rank_lan_ips(["198.18.0.1", "26.60.163.194", "172.25.96.1", "10.39.145.17", "127.0.0.1"])
-    assert ranked[0] == "10.39.145.17"
+    ranked = rank_lan_ips(["198.18.0.1", "26.60.163.194", "172.25.96.1", "192.168.1.100", "127.0.0.1"])
+    assert ranked[0] == "192.168.1.100"
     assert ranked[-1] == "198.18.0.1"
     assert "127.0.0.1" not in ranked
 

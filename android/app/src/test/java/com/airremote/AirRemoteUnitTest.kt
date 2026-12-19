@@ -111,12 +111,12 @@ class AirRemoteUnitTest {
 
     @Test
     fun discoveryParserExtractsHostIdAndPrimaryIp() {
-        val json = """{"service":"air-remote","protocolVersion":2,"hostId":"abc12345","name":"DESKTOP-WIN11","ips":["10.39.145.17","198.18.0.1"],"wsPort":27183}"""
-        val host = LanDiscovery.parseDiscoveryResponse(json, "10.39.145.17")
+        val json = """{"service":"air-remote","protocolVersion":2,"hostId":"abc12345","name":"DESKTOP-WIN11","ips":["192.168.1.100","198.18.0.1"],"wsPort":27183}"""
+        val host = LanDiscovery.parseDiscoveryResponse(json, "192.168.1.100")
         assertNotNull(host)
         assertEquals("abc12345", host!!.hostId)
         assertEquals("DESKTOP-WIN11", host.name)
-        assertEquals("10.39.145.17", host.primaryIp)
+        assertEquals("192.168.1.100", host.primaryIp)
         assertEquals(27183, host.wsPort)
 
         assertNull(LanDiscovery.parseDiscoveryResponse("""{"service":"other"}""", "10.0.0.2"))

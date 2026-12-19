@@ -308,7 +308,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:background="@color/bg"
-                    android:hint="电脑局域网 IP（例如 10.39.145.17）"
+                    android:hint="电脑局域网 IP（例如 192.168.1.100）"
                     android:inputType="textUri"
                     android:padding="12dp"
                     android:textColor="@color/text_primary"
