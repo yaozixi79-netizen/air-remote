@@ -1528,7 +1528,7 @@ class AirRemoteWindow:
 
         tk.Checkbutton(
             coop_card,
-            text="允许手机发送快捷按键（Esc / 回车 / 退格 / 撤销 / 媒体音量）",
+            text="允许手机发送快捷按键（Tab / Enter / Esc / 退格 / 撤销 / 媒体音量）",
             variable=hotkeys_var,
             command=_toggle_coop,
             bg=SURFACE,

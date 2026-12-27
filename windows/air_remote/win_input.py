@@ -28,7 +28,9 @@ MOUSEEVENTF_WHEEL = 0x0800
 KEYEVENTF_KEYUP = 0x0002
 
 VK_BACK = 0x08
+VK_TAB = 0x09
 VK_RETURN = 0x0D
+VK_SHIFT = 0x10
 VK_CONTROL = 0x11
 VK_ESCAPE = 0x1B
 VK_C = 0x43
@@ -39,6 +41,8 @@ VK_VOLUME_UP = 0xAF
 VK_MEDIA_PLAY_PAUSE = 0xB3
 
 HOTKEY_SEQUENCES: dict[str, tuple[int, ...]] = {
+    "tab": (VK_TAB,),
+    "shift_tab": (VK_SHIFT, VK_TAB),
     "esc": (VK_ESCAPE,),
     "enter": (VK_RETURN,),
     "backspace": (VK_BACK,),

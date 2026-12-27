@@ -11,6 +11,8 @@ object HostCapabilities {
 }
 
 enum class HotkeyAction(val wireValue: String, val label: String) {
+    TAB("tab", "Tab"),
+    SHIFT_TAB("shift_tab", "Shift+Tab"),
     ESC("esc", "Esc"),
     ENTER("enter", "回车"),
     BACKSPACE("backspace", "退格"),
@@ -19,7 +21,21 @@ enum class HotkeyAction(val wireValue: String, val label: String) {
     PASTE("paste", "粘贴"),
     PLAY_PAUSE("play_pause", "播放/暂停"),
     VOL_DOWN("vol_down", "音量-"),
-    VOL_UP("vol_up", "音量+"),
+    VOL_UP("vol_up", "音量+");
+
+    companion object {
+        // Tab / Shift+Tab / Enter live in the dedicated thumb key row; keep top bar focused on secondary keys.
+        val TOP_BAR_ACTIONS: List<HotkeyAction> = listOf(
+            ESC,
+            BACKSPACE,
+            UNDO,
+            COPY,
+            PASTE,
+            PLAY_PAUSE,
+            VOL_DOWN,
+            VOL_UP,
+        )
+    }
 }
 
 data class DiscoveredHost(

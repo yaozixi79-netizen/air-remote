@@ -19,6 +19,8 @@ from air_remote.win_input import (
     VK_CONTROL,
     VK_ESCAPE,
     VK_RETURN,
+    VK_SHIFT,
+    VK_TAB,
     VK_V,
     VK_Z,
     Win32InputBackend,
@@ -412,6 +414,17 @@ def test_send_hotkey_whitelist_and_partial_modifier_release() -> None:
     res_undo = _make_backend(ops_partial).send_hotkey("undo")
     assert res_undo.status == "input_partial"
     assert ops_partial.send_batches[1] == [(VK_Z, True), (VK_CONTROL, True)]
+
+    # Single key Tab & Combo Shift+Tab (including partial modifier release of Shift)
+    res_tab = backend.send_hotkey("tab")
+    assert res_tab.status == "ok"
+    assert ops.send_batches[-1] == [(VK_TAB, False), (VK_TAB, True)]
+
+    ops_st = FakeWin32Ops()
+    ops_st.send_return_overrides = [2, 2]
+    res_st = _make_backend(ops_st).send_hotkey("shift_tab")
+    assert res_st.status == "input_partial"
+    assert ops_st.send_batches[1] == [(VK_TAB, True), (VK_SHIFT, True)]
 
     # Unsupported action rejected without calling SendInput
     ops_bad = FakeWin32Ops()

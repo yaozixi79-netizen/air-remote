@@ -178,5 +178,12 @@ class AirRemoteUnitTest {
         assertEquals(SubmitMode.ENTER, SubmitMode.fromWireValue("unknown_mode"))
         assertEquals(SubmitMode.ENTER, SubmitMode.fromWireValue(null))
         assertEquals("esc", HotkeyAction.ESC.wireValue)
+        assertEquals("tab", HotkeyAction.TAB.wireValue)
+        assertEquals("shift_tab", HotkeyAction.SHIFT_TAB.wireValue)
+        assertEquals("enter", HotkeyAction.ENTER.wireValue)
+        assertFalse(HotkeyAction.TAB in HotkeyAction.TOP_BAR_ACTIONS)
+        assertFalse(HotkeyAction.SHIFT_TAB in HotkeyAction.TOP_BAR_ACTIONS)
+        assertFalse(HotkeyAction.ENTER in HotkeyAction.TOP_BAR_ACTIONS)
+        assertTrue(HotkeyAction.ESC in HotkeyAction.TOP_BAR_ACTIONS)
     }
 }

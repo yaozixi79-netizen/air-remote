@@ -474,18 +474,22 @@ def test_collaborative_hotkeys_clipboard_pull_and_draft_display(tmp_path: Path) 
     ctrl.handle_message("s1", {"type": "draft_cancel", "seq": 2})
     assert ctrl.draft_locked_display is None
 
-    # Whitelisted hotkey succeeds; unknown hotkey rejected
+    # Whitelisted hotkey succeeds (including Tab & Shift+Tab); unknown hotkey rejected
     hk_ok = ctrl.handle_message("s1", {"type": "hotkey", "action": "undo", "seq": 3})
     assert hk_ok is not None and hk_ok["status"] == "ok"
-    assert backend.hotkey_calls == ["undo"]
+    hk_tab = ctrl.handle_message("s1", {"type": "hotkey", "action": "tab", "seq": 4})
+    assert hk_tab is not None and hk_tab["status"] == "ok"
+    hk_stab = ctrl.handle_message("s1", {"type": "hotkey", "action": "shift_tab", "seq": 5})
+    assert hk_stab is not None and hk_stab["status"] == "ok"
+    assert backend.hotkey_calls == ["undo", "tab", "shift_tab"]
 
-    hk_bad = ctrl.handle_message("s1", {"type": "hotkey", "action": "alt_f4", "seq": 4})
+    hk_bad = ctrl.handle_message("s1", {"type": "hotkey", "action": "alt_f4", "seq": 6})
     assert hk_bad is not None and hk_bad["status"] == "unsupported"
-    assert backend.hotkey_calls == ["undo"]
+    assert backend.hotkey_calls == ["undo", "tab", "shift_tab"]
 
     # Clipboard pull returns plain text
     backend.clipboard_pull_result = ("ok", "Traceback: ValueError", False)
-    cp_ok = ctrl.handle_message("s1", {"type": "clipboard_pull", "requestId": "c1", "seq": 5})
+    cp_ok = ctrl.handle_message("s1", {"type": "clipboard_pull", "requestId": "c1", "seq": 7})
     assert cp_ok is not None and cp_ok["status"] == "ok"
     assert cp_ok["text"] == "Traceback: ValueError"
 
@@ -493,15 +497,15 @@ def test_collaborative_hotkeys_clipboard_pull_and_draft_display(tmp_path: Path) 
     state["settings"] = HostSettings(allow_hotkeys=False, allow_clipboard_pull=False)
     assert "hotkey" not in ctrl.capabilities
     assert "clipboard_pull" not in ctrl.capabilities
-    hk_off = ctrl.handle_message("s1", {"type": "hotkey", "action": "esc", "seq": 6})
+    hk_off = ctrl.handle_message("s1", {"type": "hotkey", "action": "esc", "seq": 8})
     assert hk_off is not None and hk_off["status"] == "disabled"
-    cp_off = ctrl.handle_message("s1", {"type": "clipboard_pull", "requestId": "c2", "seq": 7})
+    cp_off = ctrl.handle_message("s1", {"type": "clipboard_pull", "requestId": "c2", "seq": 9})
     assert cp_off is not None and cp_off["status"] == "disabled"
 
     # Pausing host also blocks both
     state["settings"] = HostSettings(allow_hotkeys=True, allow_clipboard_pull=True)
     ctrl.set_paused(True)
-    hk_paused = ctrl.handle_message("s1", {"type": "hotkey", "action": "esc", "seq": 8})
+    hk_paused = ctrl.handle_message("s1", {"type": "hotkey", "action": "esc", "seq": 10})
     assert hk_paused is not None and hk_paused["status"] == "paused"
-    cp_paused = ctrl.handle_message("s1", {"type": "clipboard_pull", "requestId": "c3", "seq": 9})
+    cp_paused = ctrl.handle_message("s1", {"type": "clipboard_pull", "requestId": "c3", "seq": 11})
     assert cp_paused is not None and cp_paused["status"] == "paused"

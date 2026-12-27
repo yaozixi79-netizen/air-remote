@@ -125,6 +125,9 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     private lateinit var touchpadView: TouchpadView
     private lateinit var tvPadState: TextView
     private lateinit var scrollStripView: ScrollStripView
+    private lateinit var thumbKeyDeck: View
+    private lateinit var btnKeyTab: View
+    private lateinit var btnKeyEnter: View
     private lateinit var btnScreenLeft: View
     private lateinit var tvLeftSub: TextView
     private lateinit var btnDragLock: TextView
@@ -225,6 +228,9 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         touchpadView = findViewById(R.id.touchpadView)
         tvPadState = findViewById(R.id.tvPadState)
         scrollStripView = findViewById(R.id.scrollStripView)
+        thumbKeyDeck = findViewById(R.id.thumbKeyDeck)
+        btnKeyTab = findViewById(R.id.btnKeyTab)
+        btnKeyEnter = findViewById(R.id.btnKeyEnter)
         btnScreenLeft = findViewById(R.id.btnScreenLeft)
         tvLeftSub = findViewById(R.id.tvLeftSub)
         btnDragLock = findViewById(R.id.btnDragLock)
@@ -368,6 +374,29 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
                 delay(1100)
                 btnCalibrate.text = "静止校准"
             }
+        }
+
+        // Bottom thumb key row: Tab (long-press Shift+Tab) & Enter
+        btnKeyTab.setOnClickListener { v ->
+            if (!remoteClient.isConnected || hostPaused || dragMachine.isDragging) return@setOnClickListener
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            remoteClient.sendHotkey(HotkeyAction.TAB)
+        }
+        btnKeyTab.setOnLongClickListener { v ->
+            if (!remoteClient.isConnected || hostPaused || dragMachine.isDragging) return@setOnLongClickListener true
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            remoteClient.sendHotkey(HotkeyAction.SHIFT_TAB)
+            tvPadState.text = "已发送 Shift+Tab（反向切换）"
+            uiScope.launch {
+                delay(900)
+                if (currentView == ViewMode.REMOTE) updateRemoteVisuals()
+            }
+            true
+        }
+        btnKeyEnter.setOnClickListener { v ->
+            if (!remoteClient.isConnected || hostPaused || dragMachine.isDragging) return@setOnClickListener
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            remoteClient.sendHotkey(HotkeyAction.ENTER)
         }
 
         // Bottom thumb deck buttons
@@ -677,7 +706,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         val padV = (7 * density).toInt()
         val gap = (6 * density).toInt()
 
-        for ((idx, action) in HotkeyAction.entries.withIndex()) {
+        for ((idx, action) in HotkeyAction.TOP_BAR_ACTIONS.withIndex()) {
             val pill = TextView(this).apply {
                 text = action.label
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
@@ -692,7 +721,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
                 if (idx > 0) lp.marginStart = gap
                 layoutParams = lp
                 setOnClickListener { v ->
-                    if (!remoteClient.isConnected || hostPaused) return@setOnClickListener
+                    if (!remoteClient.isConnected || hostPaused || dragMachine.isDragging) return@setOnClickListener
                     v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     remoteClient.sendHotkey(action)
                 }
@@ -704,6 +733,10 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     private fun updateCapabilityViews() {
         val showHotkeys = remoteClient.isConnected && (HostCapabilities.HOTKEY in hostCapabilities)
         hotkeyBarContainer.visibility = if (showHotkeys) View.VISIBLE else View.GONE
+        thumbKeyDeck.visibility = if (showHotkeys) View.VISIBLE else View.GONE
+        val keysInteractive = !hostPaused && !dragMachine.isDragging
+        thumbKeyDeck.alpha = if (keysInteractive) 1f else 0.45f
+        hotkeyBarContainer.alpha = if (keysInteractive) 1f else 0.45f
 
         val showClipboardPull =
             remoteClient.isConnected && (HostCapabilities.CLIPBOARD_PULL in hostCapabilities)
@@ -1263,6 +1296,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
                     draftManager.onHostPaused()
                 }
                 refreshConnectedStatusLine()
+                updateCapabilityViews()
                 if (currentView == ViewMode.DRAFT) {
                     updateDraftControls()
                 }
