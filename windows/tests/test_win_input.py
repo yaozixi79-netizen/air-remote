@@ -35,6 +35,8 @@ class FakeWin32Ops:
         self.formats: list[int] = []
         self.format_names: dict[int, str] = {}
         self.clip_text: str | None = None
+        self.transient_mark_calls: int = 0
+        self.transient_marked_during_texts: list[str | None] = []
         self.seq: int = 10
         self.foreground = WindowTarget(hwnd=101, title="Codex", process_name="Code.exe")
 
@@ -120,6 +122,12 @@ class FakeWin32Ops:
         self.clip_text = text
         self.seq += 1
         return True
+
+    def mark_clipboard_transient_unlocked(self) -> None:
+        assert self.clipboard_open
+        self.transient_mark_calls += 1
+        self.transient_marked_during_texts.append(self.clip_text)
+        self.seq += 1
 
     def map_virtual_key(self, vk: int) -> int:
         return vk
@@ -373,3 +381,15 @@ def test_send_input_zero_and_partial_enter_and_ctrl_enter() -> None:
     assert res_ce.status == "submit_partial"
     assert ops_ce.send_batches[2] == [(VK_RETURN, True), (VK_CONTROL, True)]
     assert ops_ce.clip_text == "keep"
+
+
+def test_clipboard_marks_transient_only_during_borrow_not_restore() -> None:
+    ops = FakeWin32Ops()
+    ops.set_plain_text("original plain text")
+    backend = _make_backend(ops)
+
+    res = backend.paste_and_submit("temporary draft", expected_hwnd=101, submit_mode="paste_only")
+    assert res.status == "sent"
+    assert ops.transient_mark_calls == 1
+    assert ops.transient_marked_during_texts == ["temporary draft"]
+    assert ops.clip_text == "original plain text"

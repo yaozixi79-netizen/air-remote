@@ -1,15 +1,17 @@
-"""High-DPI aware, dark-themed Windows 11 desktop GUI for AirRemote.exe."""
+"""High-DPI aware, dark-themed Windows 10/11 desktop GUI for AirRemote.exe."""
 
 from __future__ import annotations
 
 import asyncio
 import ctypes
+import ctypes.wintypes as wt
 import socket
+import subprocess
 import sys
 import tkinter as tk
 from tkinter import messagebox
 import webbrowser
-from typing import Callable
+from typing import Any, Callable
 
 from PIL import ImageTk
 
@@ -35,57 +37,308 @@ RED_HOVER = "#dc2626"
 
 FONT_FAMILY = "Microsoft YaHei UI"
 
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE = -3
+DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+PROCESS_PER_MONITOR_DPI_AWARE = 2
+E_ACCESSDENIED = -2147024891  # 0x80070005 signed 32-bit HRESULT
 
-def enable_high_dpi() -> None:
-    if sys.platform != "win32":
-        return
-    try:
-        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-    except Exception:
+GA_ROOT = 2
+SPI_GETWORKAREA = 0x0030
+SWP_NOSIZE = 0x0001
+SWP_NOMOVE = 0x0002
+SWP_NOZORDER = 0x0004
+SWP_NOACTIVATE = 0x0010
+SWP_FRAMECHANGED = 0x0020
+DWMWA_USE_IMMERSIVE_DARK_MODE = 20
+DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19
+CREATE_NO_WINDOW = 0x08000000
+
+
+def enable_high_dpi(user32: Any | None = None, shcore: Any | None = None) -> str:
+    """Enable the best available DPI awareness mode across Windows 10 (1507+) and Windows 11."""
+    if user32 is None and shcore is None and sys.platform != "win32":
+        return "none"
+
+    u32 = user32
+    if u32 is None:
         try:
-            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
         except Exception:
-            pass
+            u32 = None
+
+    if u32 is not None:
+        fn_ctx = getattr(u32, "SetProcessDpiAwarenessContext", None)
+        if fn_ctx is not None:
+            try:
+                if isinstance(u32, ctypes.CDLL):
+                    fn_ctx.argtypes = [ctypes.c_void_p]
+                    fn_ctx.restype = wt.BOOL
+                if fn_ctx(ctypes.c_void_p(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)):
+                    return "per_monitor_v2"
+            except Exception:
+                pass
+            try:
+                if fn_ctx(ctypes.c_void_p(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE)):
+                    return "per_monitor"
+            except Exception:
+                pass
+
+    sh = shcore
+    if sh is None:
+        try:
+            sh = ctypes.WinDLL("shcore", use_last_error=True)
+        except Exception:
+            sh = None
+
+    if sh is not None:
+        fn_shcore = getattr(sh, "SetProcessDpiAwareness", None)
+        if fn_shcore is not None:
+            try:
+                if isinstance(sh, ctypes.CDLL):
+                    fn_shcore.argtypes = [ctypes.c_int]
+                    fn_shcore.restype = ctypes.c_long
+                hr = int(fn_shcore(PROCESS_PER_MONITOR_DPI_AWARE))
+                if hr in (0, E_ACCESSDENIED):
+                    return "shcore_per_monitor"
+            except Exception:
+                pass
+
+    if u32 is not None:
+        fn_legacy = getattr(u32, "SetProcessDPIAware", None)
+        if fn_legacy is not None:
+            try:
+                if isinstance(u32, ctypes.CDLL):
+                    fn_legacy.argtypes = []
+                    fn_legacy.restype = wt.BOOL
+                if fn_legacy():
+                    return "system_dpi"
+            except Exception:
+                pass
+
+    return "none"
 
 
-def apply_windows_dark_titlebar(root: tk.Tk) -> None:
-    """Enable native Windows 11/10 dark titlebar via DWM."""
-    if sys.platform != "win32":
-        return
+def apply_windows_dark_titlebar(
+    root: Any,
+    user32: Any | None = None,
+    dwmapi: Any | None = None,
+) -> bool:
+    """Enable native Windows 10 (1903+) / Windows 11 dark titlebar via DWM and force frame repaint."""
+    if user32 is None and dwmapi is None and sys.platform != "win32":
+        return False
     try:
         root.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        u32 = user32 if user32 is not None else ctypes.WinDLL("user32", use_last_error=True)
+        dwm = dwmapi if dwmapi is not None else ctypes.WinDLL("dwmapi", use_last_error=True)
+
+        if isinstance(u32, ctypes.CDLL):
+            u32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+            u32.GetAncestor.restype = wt.HWND
+            u32.GetParent.argtypes = [wt.HWND]
+            u32.GetParent.restype = wt.HWND
+            u32.SetWindowPos.argtypes = [
+                wt.HWND,
+                wt.HWND,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                wt.UINT,
+            ]
+            u32.SetWindowPos.restype = wt.BOOL
+
+        if isinstance(dwm, ctypes.CDLL):
+            dwm.DwmSetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD]
+            dwm.DwmSetWindowAttribute.restype = ctypes.c_long
+
+        raw_hwnd = int(root.winfo_id())
+        hwnd = 0
+        if hasattr(u32, "GetAncestor"):
+            hwnd = int(u32.GetAncestor(wt.HWND(raw_hwnd), GA_ROOT) or 0)
+        if not hwnd and hasattr(u32, "GetParent"):
+            hwnd = int(u32.GetParent(wt.HWND(raw_hwnd)) or 0)
         if not hwnd:
-            hwnd = root.winfo_id()
+            hwnd = raw_hwnd
+
         value = ctypes.c_int(1)
-        dwmapi = ctypes.windll.dwmapi
-        # DWMWA_USE_IMMERSIVE_DARK_MODE = 20 (Win11 / Win10 20H1+), fallback 19
-        res = dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), ctypes.sizeof(value))
+        res = int(
+            dwm.DwmSetWindowAttribute(
+                wt.HWND(hwnd),
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                ctypes.byref(value),
+                ctypes.sizeof(value),
+            )
+        )
         if res != 0:
-            dwmapi.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(value), ctypes.sizeof(value))
+            res = int(
+                dwm.DwmSetWindowAttribute(
+                    wt.HWND(hwnd),
+                    DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1,
+                    ctypes.byref(value),
+                    ctypes.sizeof(value),
+                )
+            )
+        if res != 0:
+            return False
+
+        # Windows 10 (1903-22H2) does not repaint the titlebar immediately unless frame change is forced.
+        if hasattr(u32, "SetWindowPos"):
+            u32.SetWindowPos(
+                wt.HWND(hwnd),
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
+        return True
+    except Exception:
+        return False
+
+
+def get_desktop_work_area(
+    fallback_w: int,
+    fallback_h: int,
+    user32: Any | None = None,
+) -> tuple[int, int, int, int]:
+    """Return primary desktop work area (left, top, right, bottom) excluding the taskbar."""
+    if user32 is None and sys.platform != "win32":
+        return (0, 0, fallback_w, fallback_h)
+    try:
+        u32 = user32 if user32 is not None else ctypes.WinDLL("user32", use_last_error=True)
+        if isinstance(u32, ctypes.CDLL):
+            u32.SystemParametersInfoW.argtypes = [wt.UINT, wt.UINT, ctypes.c_void_p, wt.UINT]
+            u32.SystemParametersInfoW.restype = wt.BOOL
+        rect = wt.RECT()
+        ok = u32.SystemParametersInfoW(SPI_GETWORKAREA, 0, ctypes.byref(rect), 0)
+        if ok and rect.right > rect.left and rect.bottom > rect.top:
+            return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
     except Exception:
         pass
+    return (0, 0, fallback_w, fallback_h)
 
 
-def configure_windows_firewall(ws_port: int, udp_port: int) -> None:
-    """Trigger UAC-elevated PowerShell rule creation for Private LAN ports."""
+def compute_fitted_geometry(
+    req_w: int,
+    req_h: int,
+    min_base_w: int,
+    min_base_h: int,
+    margin: int,
+    work_area: tuple[int, int, int, int],
+    center: bool,
+    cur_x: int,
+    cur_y: int,
+) -> tuple[int, int, int, int]:
+    """Compute window (w, h, x, y) clamped safely inside the desktop work area."""
+    wa_l, wa_t, wa_r, wa_b = work_area
+    wa_w = max(320, wa_r - wa_l)
+    wa_h = max(320, wa_b - wa_t)
+
+    max_w = max(320, wa_w - margin * 2)
+    max_h = max(320, wa_h - margin * 2)
+
+    w = min(max(min_base_w, req_w + margin), max_w)
+    h = min(max(min_base_h, req_h + margin), max_h)
+
+    min_x = wa_l
+    max_x = max(wa_l, wa_r - w)
+    min_y = wa_t
+    max_y = max(wa_t, wa_b - h)
+
+    if center:
+        x = wa_l + (wa_w - w) // 2
+        y = wa_t + (wa_h - h) // 2 - margin
+    else:
+        x = cur_x
+        y = cur_y
+
+    x = max(min_x, min(x, max_x))
+    y = max(min_y, min(y, max_y))
+    return (w, h, x, y)
+
+
+def detect_active_network_categories() -> list[str]:
+    """Best-effort query of active Windows network categories (e.g., Public, Private, DomainAuthenticated)."""
     if sys.platform != "win32":
-        return
-    ps_cmd = (
-        f"Remove-NetFirewallRule -DisplayName 'AirRemote*' -ErrorAction SilentlyContinue; "
+        return []
+    try:
+        completed = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-NetConnectionProfile -ErrorAction SilentlyContinue | Select-Object -ExpandProperty NetworkCategory",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            creationflags=CREATE_NO_WINDOW,
+        )
+        if completed.returncode != 0:
+            return []
+        return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    except Exception:
+        return []
+
+
+def build_firewall_command(ws_port: int, udp_port: int, include_public: bool = False) -> str:
+    """Build an elevated PowerShell firewall command with automatic netsh fallback for older/LTSC Win10."""
+    ps_profiles = "Private,Domain,Public" if include_public else "Private,Domain"
+    netsh_profiles = "private,domain,public" if include_public else "private,domain"
+    return (
+        "$ErrorActionPreference='Stop'; "
+        "try { "
+        "Remove-NetFirewallRule -DisplayName 'AirRemote*' -ErrorAction SilentlyContinue; "
         f"New-NetFirewallRule -DisplayName 'AirRemote TCP' -Direction Inbound -Protocol TCP "
-        f"-LocalPort {ws_port} -Action Allow -Profile Private,Domain; "
+        f"-LocalPort {int(ws_port)} -Action Allow -Profile {ps_profiles}; "
         f"New-NetFirewallRule -DisplayName 'AirRemote UDP' -Direction Inbound -Protocol UDP "
-        f"-LocalPort {udp_port} -Action Allow -Profile Private,Domain"
+        f"-LocalPort {int(udp_port)} -Action Allow -Profile {ps_profiles} "
+        "} catch { "
+        "netsh advfirewall firewall delete rule name='AirRemote TCP' | Out-Null; "
+        "netsh advfirewall firewall delete rule name='AirRemote UDP' | Out-Null; "
+        f"netsh advfirewall firewall add rule name='AirRemote TCP' dir=in action=allow protocol=TCP "
+        f"localport={int(ws_port)} profile={netsh_profiles} | Out-Null; "
+        f"netsh advfirewall firewall add rule name='AirRemote UDP' dir=in action=allow protocol=UDP "
+        f"localport={int(udp_port)} profile={netsh_profiles} | Out-Null "
+        "}"
     )
-    ctypes.windll.shell32.ShellExecuteW(
-        None,
-        "runas",
-        "powershell.exe",
-        f'-NoProfile -ExecutionPolicy Bypass -Command "{ps_cmd}"',
-        None,
-        0,
-    )
+
+
+def configure_windows_firewall(
+    ws_port: int,
+    udp_port: int,
+    include_public: bool = False,
+    shell32: Any | None = None,
+) -> bool:
+    """Trigger UAC-elevated firewall rule creation; returns True only if elevation launched."""
+    if shell32 is None and sys.platform != "win32":
+        return False
+    ps_cmd = build_firewall_command(ws_port, udp_port, include_public=include_public)
+    try:
+        s32 = shell32 if shell32 is not None else ctypes.WinDLL("shell32", use_last_error=True)
+        if isinstance(s32, ctypes.CDLL):
+            s32.ShellExecuteW.argtypes = [
+                wt.HWND,
+                wt.LPCWSTR,
+                wt.LPCWSTR,
+                wt.LPCWSTR,
+                wt.LPCWSTR,
+                ctypes.c_int,
+            ]
+            s32.ShellExecuteW.restype = ctypes.c_void_p
+        ret = s32.ShellExecuteW(
+            None,
+            "runas",
+            "powershell.exe",
+            f'-NoProfile -ExecutionPolicy Bypass -Command "{ps_cmd}"',
+            None,
+            0,
+        )
+        return int(ret or 0) > 32
+    except Exception:
+        return False
 
 
 class AirRemoteWindow:
@@ -98,6 +351,7 @@ class AirRemoteWindow:
         controller: RemoteSessionController,
         pairing_store: PairingStore,
         on_quit: Callable[[], None],
+        start_minimized: bool = False,
     ) -> None:
         self._loop = loop
         self._server = server
@@ -110,6 +364,8 @@ class AirRemoteWindow:
 
         enable_high_dpi()
         self.root = tk.Tk()
+        # Withdraw during initial construction so Win10 dark titlebar applies before first paint
+        self.root.withdraw()
         self.root.title(f"AirRemote v{__version__}")
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
@@ -129,6 +385,9 @@ class AirRemoteWindow:
         self._refresh_ui()
         self._fit_window(center=True)
         apply_windows_dark_titlebar(self.root)
+        if not start_minimized:
+            self.root.deiconify()
+            apply_windows_dark_titlebar(self.root)
         self._tick_ui()
 
     def dp(self, px: int) -> int:
@@ -138,24 +397,27 @@ class AirRemoteWindow:
         self.root.update_idletasks()
         req_w = self.root.winfo_reqwidth()
         req_h = self.root.winfo_reqheight()
-        min_w = max(self.dp(500), req_w + self.dp(8))
-        min_h = max(self.dp(460), req_h + self.dp(8))
 
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
-        w = min(min_w, sw - self.dp(40))
-        h = min(min_h, sh - self.dp(80))
+        work_area = get_desktop_work_area(sw, sh)
+
+        w, h, x, y = compute_fitted_geometry(
+            req_w=req_w,
+            req_h=req_h,
+            min_base_w=self.dp(500),
+            min_base_h=self.dp(460),
+            margin=self.dp(8),
+            work_area=work_area,
+            center=(center or not self._centered_once),
+            cur_x=self.root.winfo_x(),
+            cur_y=self.root.winfo_y(),
+        )
 
         self.root.minsize(w, h)
+        self.root.geometry(f"{w}x{h}+{x}+{y}")
         if center or not self._centered_once:
-            x = max(0, (sw - w) // 2)
-            y = max(0, (sh - h) // 2 - self.dp(20))
-            self.root.geometry(f"{w}x{h}+{x}+{y}")
             self._centered_once = True
-        else:
-            cur_x = self.root.winfo_x()
-            cur_y = self.root.winfo_y()
-            self.root.geometry(f"{w}x{h}+{cur_x}+{cur_y}")
 
     def _make_card(
         self,
@@ -737,16 +999,46 @@ class AirRemoteWindow:
         self._set_toast("已解除手机配对，旧凭据立即失效。")
 
     def _allow_firewall(self) -> None:
-        ok = messagebox.askyesno(
-            "放行局域网防火墙",
-            f"将请求管理员权限为 Windows 专用网络添加入站规则：\n"
-            f"- TCP {self._server.ws_port}（遥控连接）\n"
-            f"- UDP {self._server.udp_port}（局域网自动发现）\n\n"
-            "放行后手机即可自动发现本电脑。是否继续？",
+        categories = detect_active_network_categories()
+        has_public = any(cat.lower() == "public" for cat in categories)
+
+        include_public = False
+        if has_public:
+            choice = messagebox.askyesnocancel(
+                "检测到当前网络为「公用网络」",
+                f"Windows 当前将你的活动网络归类为「公用网络（Public）」。\n"
+                f"如果仅放行专用网络，手机可能仍然无法自动发现本电脑。\n\n"
+                f"将为以下端口添加入站规则：\n"
+                f"- TCP {self._server.ws_port}（WSS 加密遥控连接）\n"
+                f"- UDP {self._server.udp_port}（局域网自动发现）\n\n"
+                f"• 点「是」：仅放行专用/域网络（更安全；请随后在 Windows 设置中将此 Wi-Fi 改为“专用网络”）\n"
+                f"• 点「否」：同时放行公用网络（适合家庭/宿舍可信 Wi-Fi，连接仍受 WSS 与指纹配对保护）\n"
+                f"• 点「取消」：暂不修改防火墙",
+            )
+            if choice is None:
+                return
+            include_public = not choice
+        else:
+            ok = messagebox.askyesno(
+                "放行局域网防火墙",
+                f"将请求管理员权限为 Windows 专用网络添加入站规则：\n"
+                f"- TCP {self._server.ws_port}（WSS 加密遥控连接）\n"
+                f"- UDP {self._server.udp_port}（局域网自动发现）\n\n"
+                "放行后手机即可自动发现本电脑。是否继续？",
+            )
+            if not ok:
+                return
+
+        launched = configure_windows_firewall(
+            self._server.ws_port,
+            self._server.udp_port,
+            include_public=include_public,
         )
-        if ok:
-            configure_windows_firewall(self._server.ws_port, self._server.udp_port)
-            self._set_toast("已提交防火墙放行请求，请在系统弹窗点“是”。")
+        if launched:
+            scope = "专用与公用网络" if include_public else "专用/域网络"
+            self._set_toast(f"已提交防火墙放行请求（{scope}），请在系统弹窗点“是”。")
+        else:
+            self._set_toast("已取消或未能获取管理员权限，未修改防火墙规则。")
 
     def run_mainloop(self) -> None:
         self.root.mainloop()

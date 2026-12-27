@@ -13,12 +13,22 @@ function Download-File($Urls, $OutPath) {
         Write-Host "Using cached $OutPath"
         return
     }
+    $curlCmd = Get-Command "curl.exe" -ErrorAction SilentlyContinue
     foreach ($u in $Urls) {
         Write-Host "Downloading $u ..."
         try {
-            & curl.exe -fL --retry 3 --connect-timeout 20 -o $OutPath $u
-            if ($LASTEXITCODE -eq 0 -and (Test-Path $OutPath) -and ((Get-Item $OutPath).Length -gt 1000000)) {
-                return
+            if ($curlCmd) {
+                & $curlCmd.Source -fL --retry 3 --connect-timeout 20 -o $OutPath $u
+                if ($LASTEXITCODE -eq 0 -and (Test-Path $OutPath) -and ((Get-Item $OutPath).Length -gt 1000000)) {
+                    return
+                }
+            } else {
+                # Fallback for Windows 10 builds prior to 1803 where curl.exe is not preinstalled
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                Invoke-WebRequest -Uri $u -OutFile $OutPath -UseBasicParsing
+                if ((Test-Path $OutPath) -and ((Get-Item $OutPath).Length -gt 1000000)) {
+                    return
+                }
             }
         } catch {}
     }

@@ -53,6 +53,11 @@ FILE_CLIPBOARD_FORMATS = frozenset({CF_HDROP})
 GMEM_MOVEABLE = 0x0002
 HWND_MESSAGE = wt.HWND(-3)
 
+# Windows 10 (1809+) / Windows 11 clipboard history & cloud sync exclusion formats
+CLIPBOARD_EXCLUDE_MONITOR_FORMAT = "ExcludeClipboardContentFromMonitorProcessing"
+CLIPBOARD_HISTORY_FORMAT = "CanIncludeInClipboardHistory"
+CLIPBOARD_CLOUD_FORMAT = "CanUploadToCloudClipboard"
+
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 GWL_STYLE = -16
 ES_PASSWORD = 0x0020
@@ -314,6 +319,8 @@ class _RealWin32Ops:
         u32.EnumClipboardFormats.restype = wt.UINT
         u32.GetClipboardFormatNameW.argtypes = [wt.UINT, wt.LPWSTR, ctypes.c_int]
         u32.GetClipboardFormatNameW.restype = ctypes.c_int
+        u32.RegisterClipboardFormatW.argtypes = [wt.LPCWSTR]
+        u32.RegisterClipboardFormatW.restype = wt.UINT
         u32.GetClipboardSequenceNumber.argtypes = []
         u32.GetClipboardSequenceNumber.restype = wt.DWORD
         u32.IsClipboardFormatAvailable.argtypes = [wt.UINT]
@@ -438,6 +445,40 @@ class _RealWin32Ops:
             self._kernel32.GlobalFree(hmem)
             return False
         return True
+
+    def _set_clipboard_raw_format_unlocked(self, fmt: int, raw: bytes) -> bool:
+        if not fmt or not raw:
+            return False
+        hmem = self._kernel32.GlobalAlloc(GMEM_MOVEABLE, len(raw))
+        if not hmem:
+            return False
+        ptr = self._kernel32.GlobalLock(hmem)
+        if not ptr:
+            self._kernel32.GlobalFree(hmem)
+            return False
+        try:
+            ctypes.memmove(ptr, raw, len(raw))
+        finally:
+            self._kernel32.GlobalUnlock(hmem)
+        if not self._user32.SetClipboardData(fmt, hmem):
+            self._kernel32.GlobalFree(hmem)
+            return False
+        return True
+
+    def mark_clipboard_transient_unlocked(self) -> None:
+        """Prevent Win10 (1809+)/Win11 Win+V history and cloud sync from recording borrowed text."""
+        zero_dword = b"\x00\x00\x00\x00"
+        for fmt_name in (
+            CLIPBOARD_HISTORY_FORMAT,
+            CLIPBOARD_CLOUD_FORMAT,
+            CLIPBOARD_EXCLUDE_MONITOR_FORMAT,
+        ):
+            try:
+                fmt = int(self._user32.RegisterClipboardFormatW(fmt_name))
+                if fmt:
+                    self._set_clipboard_raw_format_unlocked(fmt, zero_dword)
+            except Exception:
+                continue
 
     def send_inputs(self, items: list[INPUT]) -> int:
         if not items:
@@ -691,6 +732,13 @@ class Win32InputBackend:
                     "clipboard_error",
                     "剪贴板写入校验失败，已中止发送并保留草稿。",
                 )
+
+            mark_transient = getattr(self._ops, "mark_clipboard_transient_unlocked", None)
+            if callable(mark_transient):
+                try:
+                    mark_transient()
+                except Exception:
+                    pass
 
             borrowed_seq = self._ops.get_clipboard_sequence_number()
             return (

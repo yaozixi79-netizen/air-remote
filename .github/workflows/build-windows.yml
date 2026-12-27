@@ -1,0 +1,66 @@
+name: Build AirRemote Windows EXE
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12 (x64)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          architecture: "x64"
+
+      - name: Create venv and install dependencies
+        shell: pwsh
+        run: |
+          python -m venv windows/.venv
+          windows/.venv/Scripts/python.exe -m pip install --upgrade pip
+          windows/.venv/Scripts/pip.exe install -r windows/requirements.txt pyinstaller
+
+      - name: Run Windows unit tests
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}\windows
+        run: |
+          windows/.venv/Scripts/python.exe -m pytest windows/tests -v
+
+      - name: Build single-file Windows 10/11 EXE
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -File .\windows\build_exe.ps1
+
+      - name: Verify embedded Win10/11 manifest
+        shell: pwsh
+        run: |
+          windows/.venv/Scripts/python.exe -c "
+          import pefile
+          pe = pefile.PE('dist/AirRemote.exe')
+          manifest_bytes = b''
+          for entry in pe.DIRECTORY_ENTRY_RESOURCE.entries:
+              if entry.id == pefile.RESOURCE_TYPE['RT_MANIFEST']:
+                  for sub in entry.directory.entries:
+                      for lang in sub.directory.entries:
+                          rva = lang.data.struct.OffsetToData
+                          size = lang.data.struct.Size
+                          manifest_bytes = pe.get_data(rva, size)
+          text = manifest_bytes.decode('utf-8', errors='replace')
+          assert '8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a' in text, 'Win10/11 supportedOS GUID missing'
+          assert 'PerMonitorV2' in text, 'PerMonitorV2 dpiAwareness missing'
+          print('Manifest verified in dist/AirRemote.exe')
+          "
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: air-remote-windows-exe
+          path: dist/AirRemote.exe
+          if-no-files-found: error

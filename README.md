@@ -1,10 +1,11 @@
 ﻿# AirRemote
 
-> 用手边的安卓手机，零硬件成本打造一台 **Windows 11 局域网体感空鼠 + 触控板 + 语音指令输入器**。
+> 用手边的安卓手机，零硬件成本打造一台 **Windows 10 / 11 局域网体感空鼠 + 触控板 + 语音指令输入器**。
 
 [![Release](https://img.shields.io/github/v/release/yaozixi79-netizen/air-remote?color=3b82f6&label=Release)](https://github.com/yaozixi79-netizen/air-remote/releases/latest)
+[![Windows CI](https://github.com/yaozixi79-netizen/air-remote/actions/workflows/build-windows.yml/badge.svg)](https://github.com/yaozixi79-netizen/air-remote/actions/workflows/build-windows.yml)
 [![Android CI](https://github.com/yaozixi79-netizen/air-remote/actions/workflows/build-android.yml/badge.svg)](https://github.com/yaozixi79-netizen/air-remote/actions/workflows/build-android.yml)
-[![Platform](https://img.shields.io/badge/Windows%2011-EXE-22c55e)](https://github.com/yaozixi79-netizen/air-remote/releases/latest)
+[![Platform](https://img.shields.io/badge/Windows%2010%20%7C%2011-x64%20EXE-22c55e)](https://github.com/yaozixi79-netizen/air-remote/releases/latest)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20%7C%20HarmonyOS%202--4-22c55e)](https://github.com/yaozixi79-netizen/air-remote/releases/latest)
 
 离开键盘、靠在椅背或站立办公时，单手拿起安卓手机就能像空鼠一样转动手腕移动光标、按住实体音量键拖动窗口、滑动滚轮翻页，并用手机自带输入法语音听写、校对错字后一键精准发送给 Codex / VS Code / Cursor / 任意桌面应用。
@@ -28,9 +29,9 @@
 
 前往 [**Releases 最新版本页**](https://github.com/yaozixi79-netizen/air-remote/releases/latest) 下载两个文件：
 
-1. **Windows 电脑端**：下载 `AirRemote.exe` 并双击运行。
+1. **Windows 电脑端（支持 Windows 10 / 11 64 位）**：下载 `AirRemote.exe` 并双击运行。
    - 关闭窗口会自动最小化到右下角系统托盘后台运行；右键托盘图标可随时暂停、解除配对或彻底退出。
-   - 如手机搜不到电脑，点击软件内的 **「一键放行防火墙」** 即可自动放行专用网络端口。
+   - 如手机搜不到电脑，点击软件内的 **「一键放行防火墙」** 即可放行端口（若 Windows 10 当前 Wi-Fi 为「公用网络」，软件会自动检测并提示切换或放行选项）。
 2. **安卓手机端**：下载 `AirRemote-android.apk` 安装并打开（支持所有 Android 8.0+ 手机及兼容 APK 的鸿蒙 2–4 系统）。
 3. **同一 Wi-Fi 加密配对（v1.1.1 / 协议 v3）**：
    - 打开手机 App 自动列出局域网内的电脑 → 点击电脑卡片（或手动填写 IP / 4 位配对码）；
@@ -78,7 +79,7 @@ flowchart LR
         U["UDP 仅发现地址 & OTA 更新检查"]
     end
 
-    subgraph Windows["Windows 11 Desktop (AirRemote.exe)"]
+    subgraph Windows["Windows 10/11 Desktop (AirRemote.exe)"]
         UDP["UDP 发现应答 (27182)"]
         WS["aiohttp WSS-only (27183 · 持久主机 CA)"]
         G["心跳看门狗 (1s 全键释放) & 双端目标锁"]
@@ -98,7 +99,7 @@ flowchart LR
 
 ```text
 air-remote/
-├── windows/                    # Windows 11 接收端 (Python 3.11+ / Win32 ctypes / Tkinter / pystray)
+├── windows/                    # Windows 10/11 (x64) 接收端 (Python 3.11+ / Win32 ctypes / Tkinter / pystray)
 │   ├── air_remote/
 │   │   ├── win_input.py        # Win32 SendInput 与剪贴板原子粘贴注入
 │   │   ├── protocol.py         # 配对存储、持久 hostId、事件合并与心跳看门狗
@@ -161,8 +162,13 @@ powershell -ExecutionPolicy Bypass -File .\android\build_apk.ps1
 
 - **手机搜不到电脑？**
   1. 确认手机和电脑连接在同一个局域网（非访客 Wi-Fi / 未开启 AP 隔离）；
-  2. 在 `AirRemote.exe` 中点击 **「一键放行防火墙」**（放行专用网络 TCP `27183` 与 UDP `27182`）；
+  2. 在 `AirRemote.exe` 中点击 **「一键放行防火墙」**（放行 TCP `27183` 与 UDP `27182`）。**Windows 10 用户特别注意**：Win10 新连 Wi-Fi 默认归类为「公用网络（Public）」，软件检测到后会提示你选择“切换为专用网络”或“对可信 Wi-Fi 同时放行公用网络”；
   3. 若路由器强制屏蔽广播，可在手机底部的「手动连接」中填入电脑窗口显示的局域网 IP。
+- **Windows 10 运行说明**
+  - 仅支持 **64 位（x64）Windows 10 / 11**（推荐 Win10 1809 及以上，兼容 1607+）。
+  - 首次运行未签名单文件 EXE 时若弹出 Microsoft Defender SmartScreen 拦截，点「更多信息 → 仍要运行」即可。
+  - Win10 1809（如 LTSC 2019）及更早版本系统不支持 DWM 深色标题栏，标题栏会自动回退为系统默认样式，主界面深色内容与所有功能不受影响。
+  - 借用剪贴板粘贴草稿时已附加微软官方排除标记，不会污染 Win10/11 的 `Win+V` 剪贴板历史或云剪贴板。
 - **目标 IDE/终端无法移动光标或粘贴文字？**
   - 这是 Windows UIPI 安全限制：普通权限程序不能向“以管理员身份运行”的窗口注入输入。如果目标软件是以管理员权限运行的，请右键 `AirRemote.exe` 选择「以管理员身份运行」。
 - **空鼠方向反了或太灵敏？**
