@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -32,6 +33,8 @@ import com.airremote.input.TargetLockStatus
 import com.airremote.model.AirMousePrefs
 import com.airremote.model.DiscoveredHost
 import com.airremote.model.DraftTarget
+import com.airremote.model.HostCapabilities
+import com.airremote.model.HotkeyAction
 import com.airremote.model.ProtocolConstants
 import com.airremote.model.SavedHost
 import com.airremote.model.SubmitMode
@@ -69,12 +72,17 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     private var fingerprintDialogOpen = false
     private var hostPaused = false
     private var connectedHostName = ""
+    private var connectedServerVersion = ""
+    private var hostCapabilities: Set<String> = emptySet()
+    private var lastRttMs: Long = -1L
     private var activePairIp = ""
     private var activePairPort = 27183
     private var submitMode = SubmitMode.ENTER
     private var scanJob: Job? = null
     private var probeJob: Job? = null
     private var submitTimeoutJob: Job? = null
+    private var clipboardPullTimeoutJob: Job? = null
+    private var pendingClipboardPullId: String? = null
     private var autoHealSavedHost: SavedHost? = null
     private var suppressingDraftWatch = false
 
@@ -112,6 +120,8 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     private lateinit var btnGyroToggle: TextView
     private lateinit var btnRecenter: TextView
     private lateinit var btnCalibrate: TextView
+    private lateinit var hotkeyBarContainer: View
+    private lateinit var hotkeyBar: LinearLayout
     private lateinit var touchpadView: TouchpadView
     private lateinit var tvPadState: TextView
     private lateinit var scrollStripView: ScrollStripView
@@ -124,6 +134,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     private lateinit var targetBanner: View
     private lateinit var tvTargetWindow: TextView
     private lateinit var btnRefreshTarget: TextView
+    private lateinit var btnPullClipboard: TextView
     private lateinit var etDraft: EditText
     private lateinit var btnModeEnter: TextView
     private lateinit var btnModeCtrlEnter: TextView
@@ -139,6 +150,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
 
         prefsStore = PrefsStore(this)
         mousePrefs = prefsStore.loadMousePrefs()
+        submitMode = prefsStore.loadSubmitMode()
         remoteClient = RemoteClient(this)
         gyroController = AndroidGyroController(
             context = this,
@@ -153,6 +165,8 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
 
         bindViews()
         setupListeners()
+        buildHotkeyBar()
+        setSubmitMode(submitMode, persist = false)
         refreshSavedHostCard()
 
         val saved = prefsStore.loadSavedHost()
@@ -206,6 +220,8 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         btnGyroToggle = findViewById(R.id.btnGyroToggle)
         btnRecenter = findViewById(R.id.btnRecenter)
         btnCalibrate = findViewById(R.id.btnCalibrate)
+        hotkeyBarContainer = findViewById(R.id.hotkeyBarContainer)
+        hotkeyBar = findViewById(R.id.hotkeyBar)
         touchpadView = findViewById(R.id.touchpadView)
         tvPadState = findViewById(R.id.tvPadState)
         scrollStripView = findViewById(R.id.scrollStripView)
@@ -217,6 +233,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         targetBanner = findViewById(R.id.targetBanner)
         tvTargetWindow = findViewById(R.id.tvTargetWindow)
         btnRefreshTarget = findViewById(R.id.btnRefreshTarget)
+        btnPullClipboard = findViewById(R.id.btnPullClipboard)
         etDraft = findViewById(R.id.etDraft)
         btnModeEnter = findViewById(R.id.btnModeEnter)
         btnModeCtrlEnter = findViewById(R.id.btnModeCtrlEnter)
@@ -409,6 +426,36 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
                 return@setOnClickListener
             }
             requestDraftTargetLock()
+        }
+
+        btnPullClipboard.setOnClickListener {
+            if (!remoteClient.isConnected) {
+                showDraftFeedback("当前未连接电脑，无法拉取剪贴板。", isError = true)
+                return@setOnClickListener
+            }
+            if (hostPaused) {
+                showDraftFeedback("电脑端已暂停遥控，恢复后再拉取剪贴板。", isError = true)
+                return@setOnClickListener
+            }
+            if (pendingClipboardPullId != null) return@setOnClickListener
+            val reqId = "clip_${UUID.randomUUID().toString().take(10)}"
+            pendingClipboardPullId = reqId
+            btnPullClipboard.isEnabled = false
+            btnPullClipboard.text = "拉取中..."
+            val sent = remoteClient.requestClipboardPull(reqId)
+            if (!sent) {
+                resetClipboardPullUi()
+                showDraftFeedback("拉取剪贴板请求发送失败，请重试。", isError = true)
+                return@setOnClickListener
+            }
+            clipboardPullTimeoutJob?.cancel()
+            clipboardPullTimeoutJob = uiScope.launch {
+                delay(4_000L)
+                if (pendingClipboardPullId == reqId) {
+                    resetClipboardPullUi()
+                    showDraftFeedback("拉取电脑剪贴板超时，请重试。", isError = true)
+                }
+            }
         }
 
         btnModeEnter.setOnClickListener { setSubmitMode(SubmitMode.ENTER) }
@@ -620,6 +667,65 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
             lock.status == TargetLockStatus.LOCKING -> "锁定目标中..."
             else -> "确认发送"
         }
+        updateCapabilityViews()
+    }
+
+    private fun buildHotkeyBar() {
+        hotkeyBar.removeAllViews()
+        val density = resources.displayMetrics.density
+        val padH = (12 * density).toInt()
+        val padV = (7 * density).toInt()
+        val gap = (6 * density).toInt()
+
+        for ((idx, action) in HotkeyAction.entries.withIndex()) {
+            val pill = TextView(this).apply {
+                text = action.label
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                textSize = 12f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setBackgroundResource(R.drawable.bg_btn_surface)
+                setPadding(padH, padV, padH, padV)
+                val lp = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                )
+                if (idx > 0) lp.marginStart = gap
+                layoutParams = lp
+                setOnClickListener { v ->
+                    if (!remoteClient.isConnected || hostPaused) return@setOnClickListener
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    remoteClient.sendHotkey(action)
+                }
+            }
+            hotkeyBar.addView(pill)
+        }
+    }
+
+    private fun updateCapabilityViews() {
+        val showHotkeys = remoteClient.isConnected && (HostCapabilities.HOTKEY in hostCapabilities)
+        hotkeyBarContainer.visibility = if (showHotkeys) View.VISIBLE else View.GONE
+
+        val showClipboardPull =
+            remoteClient.isConnected && (HostCapabilities.CLIPBOARD_PULL in hostCapabilities)
+        btnPullClipboard.visibility = if (showClipboardPull) View.VISIBLE else View.GONE
+    }
+
+    private fun resetClipboardPullUi() {
+        pendingClipboardPullId = null
+        clipboardPullTimeoutJob?.cancel()
+        btnPullClipboard.isEnabled = true
+        btnPullClipboard.text = "拉取电脑剪贴板"
+    }
+
+    private fun refreshConnectedStatusLine() {
+        if (!remoteClient.isConnected) return
+        if (hostPaused) {
+            setStatus(StatusTone.PAUSED, "$connectedHostName (已暂停)")
+        } else if (lastRttMs >= 0L) {
+            setStatus(StatusTone.ON, "已加密连 $connectedHostName · ${lastRttMs}ms")
+        } else {
+            setStatus(StatusTone.ON, "已加密连 $connectedHostName")
+        }
     }
 
     // Intercept physical Volume Down/Up ONLY on Remote control screen
@@ -740,6 +846,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
             else -> "空鼠就绪 · 单指滑屏微调"
         }
         tvLeftSub.text = if (owner != DragOwner.NONE) "松手即放下目标" else "拖拽自动降速防抖"
+        updateCapabilityViews()
     }
 
     private fun startLanScan() {
@@ -843,8 +950,11 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         }
     }
 
-    private fun setSubmitMode(mode: SubmitMode) {
+    private fun setSubmitMode(mode: SubmitMode, persist: Boolean = true) {
         submitMode = mode
+        if (persist) {
+            prefsStore.saveSubmitMode(mode)
+        }
         val pills = listOf(
             btnModeEnter to SubmitMode.ENTER,
             btnModeCtrlEnter to SubmitMode.CTRL_ENTER,
@@ -907,6 +1017,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         val cbInvX = view.findViewById<CheckBox>(R.id.cbInvertX)
         val cbInvY = view.findViewById<CheckBox>(R.id.cbInvertY)
         val tvAppVersion = view.findViewById<TextView>(R.id.tvAppVersion)
+        val tvPeerVersion = view.findViewById<TextView>(R.id.tvPeerVersion)
         val tvUpdateStatus = view.findViewById<TextView>(R.id.tvUpdateStatus)
         val btnCheckUpdate = view.findViewById<TextView>(R.id.btnCheckUpdate)
         val btnOpenGithub = view.findViewById<TextView>(R.id.btnOpenGithub)
@@ -914,7 +1025,26 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         val etGithubToken = view.findViewById<EditText>(R.id.etGithubToken)
         val btnUnpair = view.findViewById<TextView>(R.id.btnUnpairDialog)
 
-        tvAppVersion.text = "当前版本：v${BuildConfig.VERSION_NAME} · ${BuildConfig.GITHUB_REPO}"
+        tvAppVersion.text = "手机端版本：v${BuildConfig.VERSION_NAME} · ${BuildConfig.GITHUB_REPO}"
+        if (remoteClient.isConnected) {
+            val pcVer = connectedServerVersion.ifBlank { "未知（旧版）" }
+            val mismatchHint = when {
+                connectedServerVersion.isBlank() -> ""
+                UpdateChecker.isNewerVersion(connectedServerVersion, BuildConfig.VERSION_NAME) ->
+                    "（电脑较新，建议更新手机端）"
+                UpdateChecker.isNewerVersion(BuildConfig.VERSION_NAME, connectedServerVersion) ->
+                    "（电脑较旧，建议更新电脑端）"
+                else -> "（双端一致）"
+            }
+            val verLabel = if (connectedServerVersion.isNotBlank()) "v${UpdateChecker.normalizeVersion(pcVer)}" else pcVer
+            tvPeerVersion.text = "电脑端版本：$verLabel · $connectedHostName $mismatchHint"
+            tvPeerVersion.setTextColor(
+                if (mismatchHint.contains("建议")) 0xFFFDE68A.toInt() else 0xFF93C5FD.toInt()
+            )
+        } else {
+            tvPeerVersion.text = "电脑端版本：当前未连接电脑"
+            tvPeerVersion.setTextColor(ContextCompat.getColor(this, R.color.text_muted))
+        }
         etGithubToken.setText(prefsStore.getGithubToken())
         var latestDownloadUrl: String? = null
 
@@ -1062,6 +1192,8 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         certPem: String,
         certFingerprint: String,
         paused: Boolean,
+        serverVersion: String,
+        capabilities: Set<String>,
     ) {
         runOnUiThread {
             pendingApprovalCard.visibility = View.GONE
@@ -1069,9 +1201,13 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
             // Never re-press buttons on reconnect
             dragMachine.forceReleaseAll()
             submitTimeoutJob?.cancel()
+            resetClipboardPullUi()
             draftManager.onSessionConnected(sessionId)
 
             connectedHostName = hostName
+            connectedServerVersion = serverVersion
+            hostCapabilities = capabilities
+            lastRttMs = -1L
             hostPaused = paused
             val tokenToSave = issuedToken ?: prefsStore.loadSavedHost()?.token
             if (!tokenToSave.isNullOrBlank() && certPem.isNotBlank() && certFingerprint.isNotBlank()) {
@@ -1089,10 +1225,8 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
                 autoHealSavedHost = saved
             }
             refreshSavedHostCard()
-            setStatus(
-                if (paused) StatusTone.PAUSED else StatusTone.ON,
-                if (paused) "$hostName (已暂停)" else "已加密连 $hostName",
-            )
+            refreshConnectedStatusLine()
+            updateCapabilityViews()
             if (currentView == ViewMode.PAIR) {
                 switchToView(ViewMode.REMOTE)
             } else if (currentView == ViewMode.DRAFT) {
@@ -1128,13 +1262,69 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
                     applyDragAction(dragMachine.forceReleaseAll())
                     draftManager.onHostPaused()
                 }
-                setStatus(
-                    if (paused) StatusTone.PAUSED else StatusTone.ON,
-                    if (paused) "$connectedHostName (已暂停)" else "已加密连 $connectedHostName",
-                )
+                refreshConnectedStatusLine()
                 if (currentView == ViewMode.DRAFT) {
                     updateDraftControls()
                 }
+            }
+        }
+    }
+
+    override fun onHostCapabilitiesChanged(capabilities: Set<String>) {
+        runOnUiThread {
+            hostCapabilities = capabilities
+            updateCapabilityViews()
+        }
+    }
+
+    override fun onLatencyUpdated(rttMs: Long) {
+        runOnUiThread {
+            lastRttMs = rttMs
+            refreshConnectedStatusLine()
+        }
+    }
+
+    override fun onClipboardData(
+        requestId: String,
+        status: String,
+        text: String,
+        truncated: Boolean,
+        message: String,
+    ) {
+        runOnUiThread {
+            if (pendingClipboardPullId != null && requestId.isNotEmpty() && requestId != pendingClipboardPullId) {
+                return@runOnUiThread
+            }
+            resetClipboardPullUi()
+            if (currentView != ViewMode.DRAFT) return@runOnUiThread
+            if (status == "ok") {
+                val editable = etDraft.text
+                if (editable != null) {
+                    val start = etDraft.selectionStart.coerceAtLeast(0)
+                    val end = etDraft.selectionEnd.coerceAtLeast(0)
+                    val lo = minOf(start, end)
+                    val hi = maxOf(start, end)
+                    editable.replace(lo, hi, text)
+                    etDraft.setSelection((lo + text.length).coerceAtMost(editable.length))
+                } else {
+                    etDraft.setText(text)
+                }
+                tvDraftFeedback.text = message.ifBlank { "已拉取电脑剪贴板内容。" }
+                tvDraftFeedback.setTextColor(if (truncated) 0xFFFDE68A.toInt() else 0xFFBBF7D0.toInt())
+                tvDraftFeedback.visibility = View.VISIBLE
+            } else {
+                showDraftFeedback(
+                    message.ifBlank { "未能拉取电脑剪贴板。" },
+                    isError = status != "empty" && status != "protected",
+                )
+            }
+        }
+    }
+
+    override fun onHotkeyResult(action: String, status: String, message: String) {
+        runOnUiThread {
+            if (status != "ok" && currentView == ViewMode.REMOTE && message.isNotBlank()) {
+                tvPadState.text = message
             }
         }
     }
@@ -1201,6 +1391,10 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     override fun onDisconnected(reason: String) {
         runOnUiThread {
             dragMachine.forceReleaseAll()
+            hostCapabilities = emptySet()
+            connectedServerVersion = ""
+            lastRttMs = -1L
+            resetClipboardPullUi()
             updateRemoteVisuals()
             submitTimeoutJob?.cancel()
             val hadInflight = draftManager.onDisconnected()
@@ -1245,6 +1439,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         super.onDestroy()
         probeJob?.cancel()
         submitTimeoutJob?.cancel()
+        clipboardPullTimeoutJob?.cancel()
         gyroController.stop()
         remoteClient.destroy()
         uiScope.cancel()

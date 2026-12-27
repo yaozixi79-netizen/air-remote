@@ -5,6 +5,7 @@ import android.os.Build
 import com.airremote.model.AirMousePrefs
 import com.airremote.model.ProtocolConstants
 import com.airremote.model.SavedHost
+import com.airremote.model.SubmitMode
 
 class PrefsStore(context: Context) {
     private val sp = context.getSharedPreferences("air_remote_prefs", Context.MODE_PRIVATE)
@@ -115,6 +116,14 @@ class PrefsStore(context: Context) {
         sp.edit().putString(KEY_GITHUB_TOKEN, token.trim()).apply()
     }
 
+    fun loadSubmitMode(): SubmitMode {
+        return SubmitMode.fromWireValue(sp.getString(KEY_SUBMIT_MODE, null))
+    }
+
+    fun saveSubmitMode(mode: SubmitMode) {
+        sp.edit().putString(KEY_SUBMIT_MODE, mode.wireValue).apply()
+    }
+
     companion object {
         private const val KEY_HOST_ID = "host_id"
         private const val KEY_HOST_NAME = "host_name"
@@ -125,6 +134,7 @@ class PrefsStore(context: Context) {
         private const val KEY_CERT_FINGERPRINT = "cert_fingerprint"
         private const val KEY_PROTOCOL_VERSION = "protocol_version"
         private const val KEY_GITHUB_TOKEN = "github_token"
+        private const val KEY_SUBMIT_MODE = "submit_mode"
 
         private const val KEY_SENS = "sens"
         private const val KEY_DAMPING = "damping"

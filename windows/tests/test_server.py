@@ -355,3 +355,74 @@ async def test_udp_discovery_v3_response(tmp_path: Path) -> None:
         assert payload["wsPort"] == server.ws_port
     finally:
         await server.stop()
+
+
+@pytest.mark.asyncio
+async def test_wss_version_exchange_host_state_push_and_collab_commands(tmp_path: Path) -> None:
+    from air_remote.settings import HostSettings
+
+    state = {"settings": HostSettings(allow_hotkeys=True, allow_clipboard_pull=True)}
+    backend = FakeInputBackend()
+    backend.clipboard_pull_result = ("ok", "host error snippet", False)
+    store = PairingStore(storage_path=tmp_path / "paired.json")
+    pin = store.generate_pin(ttl_seconds=60.0).pin
+    ctrl = RemoteSessionController(
+        backend,
+        store,
+        settings_provider=lambda: state["settings"],
+    )
+    server = AirRemoteServer(
+        controller=ctrl,
+        pairing_store=store,
+        ws_port=0,
+        enable_udp=False,
+    )
+    await server.start()
+    try:
+        assert server.tls_identity is not None
+        client_ssl = _strict_ssl_context(server.tls_identity.ca_cert_path)
+        async with aiohttp.ClientSession() as session:
+            async with session.ws_connect(
+                f"wss://127.0.0.1:{server.ws_port}/ws", ssl=client_ssl
+            ) as ws:
+                await ws.send_json(
+                    {
+                        "type": "pair",
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "clientVersion": "1.1.1",
+                        "pin": pin,
+                        "deviceName": "Pixel 9",
+                    }
+                )
+                auth_ok = await ws.receive_json()
+                assert auth_ok["type"] == "auth_ok"
+                assert auth_ok["serverVersion"]
+                assert set(auth_ok["capabilities"]) >= {"host_state_push", "hotkey", "clipboard_pull"}
+                assert ctrl.connected_client_version == "1.1.1"
+
+                # Hotkey over WSS
+                await ws.send_json({"type": "hotkey", "action": "esc", "seq": 1})
+                hk = await ws.receive_json()
+                assert hk["type"] == "hotkey_result"
+                assert hk["status"] == "ok"
+                assert backend.hotkey_calls == ["esc"]
+
+                # Clipboard pull over WSS
+                await ws.send_json({"type": "clipboard_pull", "requestId": "clip_1", "seq": 2})
+                cp = await ws.receive_json()
+                assert cp["type"] == "clipboard_data"
+                assert cp["requestId"] == "clip_1"
+                assert cp["status"] == "ok"
+                assert cp["text"] == "host error snippet"
+
+                # Host state push immediately reflects pause + capability toggle
+                state["settings"] = HostSettings(allow_hotkeys=False, allow_clipboard_pull=True)
+                ctrl.set_paused(True)
+                await server.broadcast_host_state()
+                pushed = await ws.receive_json()
+                assert pushed["type"] == "host_state"
+                assert pushed["paused"] is True
+                assert "hotkey" not in pushed["capabilities"]
+                assert "clipboard_pull" in pushed["capabilities"]
+    finally:
+        await server.stop()

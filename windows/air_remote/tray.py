@@ -54,6 +54,7 @@ class TrayManager:
         pairing_store: PairingStore,
         on_show_window: Callable[[], None],
         on_quit: Callable[[], None],
+        on_open_settings: Callable[[bool], None] | None = None,
     ) -> None:
         self._loop = loop
         self._server = server
@@ -61,6 +62,7 @@ class TrayManager:
         self._pairing = pairing_store
         self._on_show_window = on_show_window
         self._on_quit = on_quit
+        self._on_open_settings = on_open_settings
         self._icon: pystray.Icon | None = None
 
     def _current_state(self) -> str:
@@ -74,7 +76,10 @@ class TrayManager:
         if self._controller.paused:
             return "状态：已暂停遥控"
         if self._controller.active_session_id:
-            return f"已连接：{self._controller.connected_device_name or '安卓手机'}"
+            dev = self._controller.connected_device_name or "安卓手机"
+            cver = self._controller.connected_client_version
+            ver_part = f" (v{cver.lstrip('vV')})" if cver else ""
+            return f"已连接：{dev}{ver_part}"
         return "状态：等待手机连接"
 
     def _pin_line(self) -> str:
@@ -101,9 +106,23 @@ class TrayManager:
         self._on_show_window()
 
     def _action_toggle_pause(self, icon: pystray.Icon, item: pystray.MenuItem) -> None:
-        self._loop.call_soon_threadsafe(
-            self._controller.set_paused, not self._controller.paused
-        )
+        async def _do_toggle() -> None:
+            self._controller.set_paused(not self._controller.paused)
+            await self._server.broadcast_host_state()
+
+        asyncio.run_coroutine_threadsafe(_do_toggle(), self._loop)
+
+    def _action_open_settings(self, icon: pystray.Icon, item: pystray.MenuItem) -> None:
+        if self._on_open_settings is not None:
+            self._on_open_settings(False)
+        else:
+            self._on_show_window()
+
+    def _action_check_updates(self, icon: pystray.Icon, item: pystray.MenuItem) -> None:
+        if self._on_open_settings is not None:
+            self._on_open_settings(True)
+        else:
+            self._on_show_window()
 
     def _action_unpair(self, icon: pystray.Icon, item: pystray.MenuItem) -> None:
         async def _do_unpair() -> None:
@@ -122,6 +141,8 @@ class TrayManager:
             pystray.MenuItem(lambda _: self._pin_line(), None, enabled=False),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("打开 AirRemote 主界面", self._action_open_window, default=True),
+            pystray.MenuItem("软件设置", self._action_open_settings),
+            pystray.MenuItem("检查版本更新", self._action_check_updates),
             pystray.MenuItem("生成新 4 位配对码", self._action_new_pin),
             pystray.MenuItem(
                 lambda _: "恢复遥控" if self._controller.paused else "暂停遥控",

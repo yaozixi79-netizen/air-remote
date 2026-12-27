@@ -133,9 +133,18 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="当前版本：v1.1.1"
+                android:text="手机端版本：v1.2.0"
                 android:textColor="@color/text_muted"
                 android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tvPeerVersion"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="电脑端版本：未连接"
+                android:textColor="#93C5FD"
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/tvUpdateStatus"

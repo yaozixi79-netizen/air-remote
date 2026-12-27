@@ -11,7 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .win_input import InputBackend, WindowTarget
+from .settings import HostSettings
+from .win_input import ALLOWED_HOTKEYS, InputBackend, WindowTarget
 
 PROTOCOL_VERSION = 3
 ALLOWED_BUTTONS = frozenset({"left", "right", "middle"})
@@ -308,22 +309,46 @@ class RemoteSessionController:
         mono_clock: Callable[[], float] = time.monotonic,
         watchdog_timeout_s: float = 1.0,
         on_state_change: Callable[[], None] | None = None,
+        settings_provider: Callable[[], HostSettings] | None = None,
     ) -> None:
         self._backend = backend
         self._pairing = pairing_store
         self._mono = mono_clock
         self._watchdog_timeout_s = watchdog_timeout_s
         self._on_state_change = on_state_change
+        self._settings_provider = settings_provider
 
         self.paused: bool = False
         self.active_session_id: str | None = None
         self.connected_device_name: str | None = None
+        self.connected_client_version: str = ""
         self._last_seq: int = -1
         self._last_activity_mono: float = 0.0
         self._pressed_buttons: set[str] = set()
         self._latched_target: LatchedDraftTarget | None = None
         self._latched_invalid_reason: str | None = None
         self._processed_requests: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    def _get_settings(self) -> HostSettings:
+        if self._settings_provider is not None:
+            return self._settings_provider()
+        return HostSettings()
+
+    @property
+    def capabilities(self) -> list[str]:
+        settings = self._get_settings()
+        caps = ["host_state_push"]
+        if settings.allow_hotkeys:
+            caps.append("hotkey")
+        if settings.allow_clipboard_pull:
+            caps.append("clipboard_pull")
+        return caps
+
+    @property
+    def draft_locked_display(self) -> str | None:
+        if self._latched_target is None:
+            return None
+        return self._latched_target.target.display_label()
 
     @property
     def pressed_buttons(self) -> frozenset[str]:
@@ -345,10 +370,16 @@ class RemoteSessionController:
         if self._on_state_change:
             self._on_state_change()
 
-    def attach_session(self, session_id: str, device_name: str) -> None:
+    def attach_session(
+        self,
+        session_id: str,
+        device_name: str,
+        client_version: str = "",
+    ) -> None:
         self.release_all_buttons()
         self.active_session_id = session_id
         self.connected_device_name = device_name
+        self.connected_client_version = (client_version or "").strip()[:32]
         self._last_seq = -1
         self._clear_latched_target()
         self._last_activity_mono = self._mono()
@@ -360,6 +391,7 @@ class RemoteSessionController:
         self.release_all_buttons()
         self.active_session_id = None
         self.connected_device_name = None
+        self.connected_client_version = ""
         self._clear_latched_target()
         self._notify()
 
@@ -368,6 +400,7 @@ class RemoteSessionController:
         self.release_all_buttons()
         self.active_session_id = None
         self.connected_device_name = None
+        self.connected_client_version = ""
         self._clear_latched_target()
         self._notify()
 
@@ -391,6 +424,7 @@ class RemoteSessionController:
             self.release_all_buttons()
             self.active_session_id = None
             self.connected_device_name = None
+            self.connected_client_version = ""
             self._clear_latched_target()
             self._notify()
             return True
@@ -445,6 +479,22 @@ class RemoteSessionController:
                     "status": "paused",
                     "message": "电脑端已暂停遥控，请在桌面软件恢复后再试。",
                 }
+            if msg_type == "hotkey":
+                return {
+                    "type": "hotkey_result",
+                    "action": str(msg.get("action", "")).strip().lower(),
+                    "status": "paused",
+                    "message": "电脑端已暂停遥控，请在桌面软件恢复后再试。",
+                }
+            if msg_type == "clipboard_pull":
+                return {
+                    "type": "clipboard_data",
+                    "requestId": str(msg.get("requestId", "")).strip(),
+                    "status": "paused",
+                    "text": "",
+                    "truncated": False,
+                    "message": "电脑端已暂停遥控，请在桌面软件恢复后再试。",
+                }
             return None
 
         if msg_type == "move":
@@ -478,6 +528,7 @@ class RemoteSessionController:
             target = self._backend.get_foreground_target()
             if target.hwnd <= 0:
                 self._clear_latched_target(reason="no_target")
+                self._notify()
                 return {
                     "type": "draft_target",
                     "targetId": "",
@@ -492,6 +543,7 @@ class RemoteSessionController:
                 }
             if target.is_password:
                 self._clear_latched_target(reason="password_field")
+                self._notify()
                 return {
                     "type": "draft_target",
                     "targetId": "",
@@ -512,6 +564,7 @@ class RemoteSessionController:
                 target=target,
             )
             self._latched_invalid_reason = None
+            self._notify()
             return {
                 "type": "draft_target",
                 "targetId": target_id,
@@ -527,7 +580,68 @@ class RemoteSessionController:
 
         if msg_type == "draft_cancel":
             self._clear_latched_target()
+            self._notify()
             return {"type": "draft_cancelled"}
+
+        if msg_type == "hotkey":
+            action = str(msg.get("action", "")).strip().lower()
+            if not self._get_settings().allow_hotkeys:
+                return {
+                    "type": "hotkey_result",
+                    "action": action,
+                    "status": "disabled",
+                    "message": "电脑端设置已关闭快捷按键功能。",
+                }
+            if action not in ALLOWED_HOTKEYS:
+                return {
+                    "type": "hotkey_result",
+                    "action": action,
+                    "status": "unsupported",
+                    "message": f"不支持的快捷按键：{action}",
+                }
+            self.release_all_buttons()
+            outcome = self._backend.send_hotkey(action)
+            return {
+                "type": "hotkey_result",
+                "action": action,
+                "status": outcome.status,
+                "message": outcome.message,
+            }
+
+        if msg_type == "clipboard_pull":
+            req_id = str(msg.get("requestId", "")).strip()
+            if not self._get_settings().allow_clipboard_pull:
+                return {
+                    "type": "clipboard_data",
+                    "requestId": req_id,
+                    "status": "disabled",
+                    "text": "",
+                    "truncated": False,
+                    "message": "电脑端设置已关闭剪贴板拉取功能。",
+                }
+            status, payload, truncated = self._backend.read_clipboard_plain_text(MAX_TEXT_LENGTH)
+            if status == "ok":
+                msg_text = (
+                    f"已拉取电脑剪贴板（内容较长，已截取前 {MAX_TEXT_LENGTH} 字符）。"
+                    if truncated
+                    else "已拉取电脑剪贴板纯文本。"
+                )
+                return {
+                    "type": "clipboard_data",
+                    "requestId": req_id,
+                    "status": "ok",
+                    "text": payload,
+                    "truncated": truncated,
+                    "message": msg_text,
+                }
+            return {
+                "type": "clipboard_data",
+                "requestId": req_id,
+                "status": status,
+                "text": "",
+                "truncated": False,
+                "message": payload,
+            }
 
         if msg_type == "text_submit":
             return self._handle_text_submit(session_id, msg)
@@ -665,6 +779,7 @@ class RemoteSessionController:
             "no_target",
         ):
             self._clear_latched_target()
+            self._notify()
         return resp
 
     def _remember_request(self, request_id: str, resp: dict[str, Any]) -> None:

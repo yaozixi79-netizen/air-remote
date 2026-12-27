@@ -1,6 +1,8 @@
 package com.airremote.net
 
+import com.airremote.BuildConfig
 import com.airremote.model.DraftTarget
+import com.airremote.model.HotkeyAction
 import com.airremote.model.ProtocolConstants
 import com.airremote.model.SubmitMode
 import okhttp3.ConnectionSpec
@@ -38,13 +40,25 @@ interface RemoteClientListener {
         certPem: String,
         certFingerprint: String,
         paused: Boolean,
+        serverVersion: String,
+        capabilities: Set<String>,
     )
 
     fun onAuthError(code: String, message: String)
     fun onHostPausedChanged(paused: Boolean)
+    fun onHostCapabilitiesChanged(capabilities: Set<String>)
+    fun onLatencyUpdated(rttMs: Long)
     fun onDraftTarget(target: DraftTarget)
     fun onDraftBeginPaused(beginId: String, message: String)
     fun onTextResult(requestId: String, status: String, message: String)
+    fun onClipboardData(
+        requestId: String,
+        status: String,
+        text: String,
+        truncated: Boolean,
+        message: String,
+    )
+    fun onHotkeyResult(action: String, status: String, message: String)
     fun onDisconnected(reason: String)
 }
 
@@ -83,6 +97,9 @@ class RemoteClient(private val listener: RemoteClientListener) {
     @Volatile private var activeCertFingerprint = ""
     @Volatile private var heartbeatFuture: ScheduledFuture<*>? = null
     @Volatile private var moveFlushFuture: ScheduledFuture<*>? = null
+    @Volatile private var smoothedRttMs: Long = -1L
+    @Volatile private var lastReportedRttMs: Long = -1L
+    @Volatile private var lastRttReportTimeMs: Long = 0L
 
     val isConnected: Boolean
         get() = ws != null && authenticated && sender.isActive
@@ -97,6 +114,7 @@ class RemoteClient(private val listener: RemoteClientListener) {
         val hello = JSONObject()
             .put("type", "auth")
             .put("protocolVersion", ProtocolConstants.PROTOCOL_VERSION)
+            .put("clientVersion", BuildConfig.VERSION_NAME)
             .put("token", token)
         openPinnedWss(ip, port, pinnedCaCertPem, expectedFingerprintSha256, hello)
     }
@@ -112,6 +130,7 @@ class RemoteClient(private val listener: RemoteClientListener) {
         val hello = JSONObject()
             .put("type", "pair_request")
             .put("protocolVersion", ProtocolConstants.PROTOCOL_VERSION)
+            .put("clientVersion", BuildConfig.VERSION_NAME)
             .put("deviceName", deviceName)
             .put("deviceModel", deviceModel)
         openPinnedWss(ip, port, confirmedCaCertPem, confirmedFingerprintSha256, hello)
@@ -128,6 +147,7 @@ class RemoteClient(private val listener: RemoteClientListener) {
         val hello = JSONObject()
             .put("type", "pair")
             .put("protocolVersion", ProtocolConstants.PROTOCOL_VERSION)
+            .put("clientVersion", BuildConfig.VERSION_NAME)
             .put("pin", pin.trim())
             .put("deviceName", deviceName)
         openPinnedWss(ip, port, confirmedCaCertPem, confirmedFingerprintSha256, hello)
@@ -269,6 +289,9 @@ class RemoteClient(private val listener: RemoteClientListener) {
                     return
                 }
                 authenticated = true
+                smoothedRttMs = -1L
+                lastReportedRttMs = -1L
+                lastRttReportTimeMs = 0L
                 sender.activate { frame -> activeWs.send(frame) }
                 startLoops()
                 val token = if (obj.has("token")) obj.optString("token") else null
@@ -282,6 +305,8 @@ class RemoteClient(private val listener: RemoteClientListener) {
                     certPem = activeCertPem,
                     certFingerprint = activeCertFingerprint,
                     paused = obj.optBoolean("paused", false),
+                    serverVersion = obj.optString("serverVersion", "").trim(),
+                    capabilities = parseCapabilities(obj),
                 )
             }
             "auth_error" -> {
@@ -290,8 +315,36 @@ class RemoteClient(private val listener: RemoteClientListener) {
                 cleanupSocketState()
                 listener.onAuthError(code, msg)
             }
+            "host_state" -> {
+                if (obj.has("paused")) {
+                    listener.onHostPausedChanged(obj.optBoolean("paused", false))
+                }
+                if (obj.has("capabilities")) {
+                    listener.onHostCapabilitiesChanged(parseCapabilities(obj))
+                }
+            }
             "pong" -> {
                 listener.onHostPausedChanged(obj.optBoolean("paused", false))
+                val sentTs = obj.optLong("ts", 0L)
+                if (sentTs > 0L) {
+                    val now = System.currentTimeMillis()
+                    val sample = (now - sentTs).coerceIn(0L, 9999L)
+                    val smoothed = if (smoothedRttMs < 0L) {
+                        sample
+                    } else {
+                        (smoothedRttMs * 3L + sample) / 4L
+                    }
+                    smoothedRttMs = smoothed
+                    if (
+                        lastReportedRttMs < 0L ||
+                        kotlin.math.abs(smoothed - lastReportedRttMs) >= 2L ||
+                        (now - lastRttReportTimeMs) >= 1500L
+                    ) {
+                        lastReportedRttMs = smoothed
+                        lastRttReportTimeMs = now
+                        listener.onLatencyUpdated(smoothed)
+                    }
+                }
             }
             "draft_target" -> {
                 listener.onDraftTarget(
@@ -311,6 +364,22 @@ class RemoteClient(private val listener: RemoteClientListener) {
             "text_result" -> {
                 listener.onTextResult(
                     requestId = obj.optString("requestId"),
+                    status = obj.optString("status"),
+                    message = obj.optString("message"),
+                )
+            }
+            "clipboard_data" -> {
+                listener.onClipboardData(
+                    requestId = obj.optString("requestId"),
+                    status = obj.optString("status"),
+                    text = obj.optString("text"),
+                    truncated = obj.optBoolean("truncated", false),
+                    message = obj.optString("message"),
+                )
+            }
+            "hotkey_result" -> {
+                listener.onHotkeyResult(
+                    action = obj.optString("action"),
                     status = obj.optString("status"),
                     message = obj.optString("message"),
                 )
@@ -404,8 +473,30 @@ class RemoteClient(private val listener: RemoteClientListener) {
         )
     }
 
+    fun sendHotkey(action: HotkeyAction): Boolean {
+        if (!isConnected) return false
+        return sender.sendOrdered(
+            JSONObject()
+                .put("type", "hotkey")
+                .put("action", action.wireValue),
+            flushMovesFirst = true,
+        )
+    }
+
+    fun requestClipboardPull(requestId: String): Boolean {
+        if (!isConnected) return false
+        return sender.sendOrdered(
+            JSONObject()
+                .put("type", "clipboard_pull")
+                .put("requestId", requestId)
+        )
+    }
+
     private fun cleanupSocketState() {
         authenticated = false
+        smoothedRttMs = -1L
+        lastReportedRttMs = -1L
+        lastRttReportTimeMs = 0L
         stopLoops()
         sender.reset()
         ws = null
@@ -427,5 +518,17 @@ class RemoteClient(private val listener: RemoteClientListener) {
     fun destroy() {
         disconnect()
         scheduler.shutdownNow()
+    }
+
+    companion object {
+        fun parseCapabilities(obj: JSONObject): Set<String> {
+            val arr = obj.optJSONArray("capabilities") ?: return emptySet()
+            val out = LinkedHashSet<String>()
+            for (i in 0 until arr.length()) {
+                val cap = arr.optString(i).trim()
+                if (cap.isNotEmpty()) out.add(cap)
+            }
+            return out
+        }
     }
 }

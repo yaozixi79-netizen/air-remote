@@ -4,9 +4,14 @@ import com.airremote.input.DragAction
 import com.airremote.input.DragOwner
 import com.airremote.input.DragStateMachine
 import com.airremote.model.AirMousePrefs
+import com.airremote.model.HostCapabilities
+import com.airremote.model.HotkeyAction
+import com.airremote.model.SubmitMode
 import com.airremote.net.LanDiscovery
+import com.airremote.net.RemoteClient
 import com.airremote.net.UpdateChecker
 import com.airremote.sensor.GyroMathProcessor
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -154,5 +159,24 @@ class AirRemoteUnitTest {
         assertNotNull(rel)
         assertEquals("1.2.0", rel!!.version)
         assertEquals("https://example.com/AirRemote-android.apk", rel.apkDownloadUrl)
+    }
+
+    @Test
+    fun capabilitiesAndSubmitModeParsingAreBackwardCompatible() {
+        val obj = JSONObject("""{"capabilities":["host_state_push","hotkey","clipboard_pull",""]}""")
+        val caps = RemoteClient.parseCapabilities(obj)
+        assertTrue(HostCapabilities.HOTKEY in caps)
+        assertTrue(HostCapabilities.CLIPBOARD_PULL in caps)
+        assertTrue(HostCapabilities.HOST_STATE_PUSH in caps)
+        assertEquals(3, caps.size)
+
+        // Legacy server without capabilities field returns empty set safely
+        assertTrue(RemoteClient.parseCapabilities(JSONObject("""{"type":"auth_ok"}""")).isEmpty())
+
+        assertEquals(SubmitMode.CTRL_ENTER, SubmitMode.fromWireValue("ctrl_enter"))
+        assertEquals(SubmitMode.PASTE_ONLY, SubmitMode.fromWireValue("paste_only"))
+        assertEquals(SubmitMode.ENTER, SubmitMode.fromWireValue("unknown_mode"))
+        assertEquals(SubmitMode.ENTER, SubmitMode.fromWireValue(null))
+        assertEquals("esc", HotkeyAction.ESC.wireValue)
     }
 }

@@ -27,9 +27,29 @@ MOUSEEVENTF_WHEEL = 0x0800
 
 KEYEVENTF_KEYUP = 0x0002
 
+VK_BACK = 0x08
 VK_RETURN = 0x0D
 VK_CONTROL = 0x11
+VK_ESCAPE = 0x1B
+VK_C = 0x43
 VK_V = 0x56
+VK_Z = 0x5A
+VK_VOLUME_DOWN = 0xAE
+VK_VOLUME_UP = 0xAF
+VK_MEDIA_PLAY_PAUSE = 0xB3
+
+HOTKEY_SEQUENCES: dict[str, tuple[int, ...]] = {
+    "esc": (VK_ESCAPE,),
+    "enter": (VK_RETURN,),
+    "backspace": (VK_BACK,),
+    "undo": (VK_CONTROL, VK_Z),
+    "copy": (VK_CONTROL, VK_C),
+    "paste": (VK_CONTROL, VK_V),
+    "play_pause": (VK_MEDIA_PLAY_PAUSE,),
+    "vol_down": (VK_VOLUME_DOWN,),
+    "vol_up": (VK_VOLUME_UP,),
+}
+ALLOWED_HOTKEYS = frozenset(HOTKEY_SEQUENCES.keys())
 
 # Standard clipboard formats
 CF_TEXT = 1
@@ -174,6 +194,8 @@ class InputBackend(Protocol):
         expected_hwnd: int | None,
         submit_mode: str = "enter",
     ) -> SubmitOutcome: ...
+    def send_hotkey(self, action: str) -> SubmitOutcome: ...
+    def read_clipboard_plain_text(self, max_length: int = 20_000) -> tuple[str, str, bool]: ...
 
 
 def classify_clipboard_formats(
@@ -882,3 +904,53 @@ class Win32InputBackend:
             return SubmitOutcome("sent", "已执行输入，请查看电脑。")
         finally:
             self._restore_clipboard(borrow)
+
+    def send_hotkey(self, action: str) -> SubmitOutcome:
+        seq = HOTKEY_SEQUENCES.get(action)
+        if not seq:
+            return SubmitOutcome("unsupported", f"不支持的快捷按键：{action}")
+
+        items = [self._make_key_input(vk, up=False) for vk in seq]
+        items.extend(self._make_key_input(vk, up=True) for vk in reversed(seq))
+        sent = self._send_inputs(items)
+        if sent == 0:
+            return SubmitOutcome(
+                "input_failed",
+                "快捷按键注入失败（目标可能是管理员权限窗口，请以管理员身份运行 AirRemote）。",
+            )
+        if sent < len(items):
+            self._release_unpaired_keys(items, sent)
+            return SubmitOutcome(
+                "input_partial",
+                "快捷按键仅部分注入，已自动释放修饰键。",
+            )
+        return SubmitOutcome("ok", "已执行快捷按键。")
+
+    def read_clipboard_plain_text(self, max_length: int = 20_000) -> tuple[str, str, bool]:
+        owner_hwnd = self._ops.ensure_clipboard_owner_hwnd()
+        if owner_hwnd <= 0:
+            return ("clipboard_error", "无法获取有效的剪贴板拥有者句柄。", False)
+        if not self._open_clipboard_with_retry(owner_hwnd):
+            return ("clipboard_error", "无法访问电脑剪贴板，请稍后重试。", False)
+        try:
+            formats = self._ops.enum_clipboard_formats()
+            format_names = {
+                fmt: self._ops.get_clipboard_format_name(fmt)
+                for fmt in formats
+                if fmt >= 0xC000
+            }
+            kind, desc = classify_clipboard_formats(formats, format_names)
+            if kind == "empty":
+                return ("empty", "电脑剪贴板当前为空。", False)
+            if kind == "protected":
+                return ("protected", f"电脑剪贴板当前包含{desc}，仅支持拉取纯文本。", False)
+            text = self._ops.get_clipboard_text_unlocked()
+            if text is None:
+                return ("clipboard_error", "无法读取电脑剪贴板纯文本。", False)
+            if not text:
+                return ("empty", "电脑剪贴板当前为空。", False)
+            truncated = len(text) > max_length
+            clipped = text[:max_length] if truncated else text
+            return ("ok", clipped, truncated)
+        finally:
+            self._ops.close_clipboard()

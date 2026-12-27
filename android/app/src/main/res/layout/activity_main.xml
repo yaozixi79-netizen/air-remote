@@ -403,6 +403,22 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <!-- Quick Whitelisted Hotkey Bar (shown when PC enables hotkey capability) -->
+        <HorizontalScrollView
+            android:id="@+id/hotkeyBarContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/hotkeyBar"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
         <!-- Center Split: Touchpad + Scroll Strip -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -582,13 +598,37 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <TextView
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:text="使用任意手机输入法语音听写并校对。按键盘回车只换行，点「确认发送」才写入电脑。"
-            android:textColor="@color/text_muted"
-            android:textSize="12sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="语音听写并校对。按回车只换行，点「确认发送」才写入电脑。"
+                android:textColor="@color/text_muted"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/btnPullClipboard"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_btn_surface"
+                android:paddingStart="10dp"
+                android:paddingTop="5dp"
+                android:paddingEnd="10dp"
+                android:paddingBottom="5dp"
+                android:text="拉取电脑剪贴板"
+                android:textColor="#93C5FD"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <EditText
             android:id="@+id/etDraft"

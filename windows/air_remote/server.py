@@ -277,6 +277,22 @@ class AirRemoteServer:
             except Exception:
                 pass
 
+    async def broadcast_host_state(self) -> None:
+        """Immediately push pause state and capability changes to the connected phone."""
+        ws = self._active_ws
+        if ws is None or ws.closed:
+            return
+        try:
+            await ws.send_json(
+                {
+                    "type": "host_state",
+                    "paused": self.controller.paused,
+                    "capabilities": self.controller.capabilities,
+                }
+            )
+        except Exception:
+            pass
+
     async def _watchdog_loop(self) -> None:
         while True:
             await asyncio.sleep(0.2)
@@ -307,7 +323,9 @@ class AirRemoteServer:
                 ),
                 "paired": self.pairing_store.paired_device is not None,
                 "connected": self.controller.active_session_id is not None,
+                "connectedClientVersion": self.controller.connected_client_version,
                 "paused": self.controller.paused,
+                "capabilities": self.controller.capabilities,
             }
         )
 
@@ -416,6 +434,7 @@ class AirRemoteServer:
             return ws
 
         msg_type = first_msg.get("type")
+        client_version = str(first_msg.get("clientVersion", "")).strip()[:32]
         issued_token: str | None = None
         device = None
 
@@ -507,12 +526,17 @@ class AirRemoteServer:
         session_id = secrets.token_hex(12)
         self._active_ws = ws
         self._active_ws_session = session_id
-        self.controller.attach_session(session_id, device.device_name)
+        self.controller.attach_session(
+            session_id,
+            device.device_name,
+            client_version=client_version,
+        )
 
         auth_ok: dict[str, Any] = {
             "type": "auth_ok",
             "sessionId": session_id,
             "protocolVersion": PROTOCOL_VERSION,
+            "serverVersion": __version__,
             "hostId": self.pairing_store.host_id,
             "hostName": socket.gethostname(),
             "deviceName": device.device_name,
@@ -520,6 +544,7 @@ class AirRemoteServer:
                 self.tls_identity.fingerprint_sha256 if self.tls_identity else ""
             ),
             "paused": self.controller.paused,
+            "capabilities": self.controller.capabilities,
         }
         if issued_token is not None:
             auth_ok["token"] = issued_token

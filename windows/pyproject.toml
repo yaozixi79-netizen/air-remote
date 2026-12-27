@@ -1,6 +1,6 @@
 [project]
 name = "air-remote-windows"
-version = "1.1.1"
+version = "1.2.0"
 description = "Windows 10/11 LAN Air Mouse & Voice Draft Receiver for Android"
 requires-python = ">=3.11"
 dependencies = [

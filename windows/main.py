@@ -18,6 +18,7 @@ from air_remote.server import (
     DEFAULT_WS_PORT,
     AirRemoteServer,
 )
+from air_remote.settings import SettingsStore
 from air_remote.win_input import Win32InputBackend
 
 MUTEX_NAME = "Local\\AirRemoteWindowsReceiverSingleInstance"
@@ -102,6 +103,7 @@ def main() -> None:
             return
 
     backend = Win32InputBackend()
+    settings_store = SettingsStore()
     pairing = PairingStore()
     pairing.generate_pin(ttl_seconds=120.0)
 
@@ -123,6 +125,7 @@ def main() -> None:
         pairing_store=pairing,
         watchdog_timeout_s=1.0,
         on_state_change=on_state_change,
+        settings_provider=lambda: settings_store.settings,
     )
     server = AirRemoteServer(
         controller=controller,
@@ -206,7 +209,8 @@ def main() -> None:
                 controller=controller,
                 pairing_store=pairing,
                 on_quit=request_shutdown,
-                start_minimized=args.minimized,
+                start_minimized=bool(args.minimized or settings_store.settings.start_minimized),
+                settings_store=settings_store,
             )
             gui_ref.append(gui)
 
@@ -217,6 +221,7 @@ def main() -> None:
                 pairing_store=pairing,
                 on_show_window=gui.show_window,
                 on_quit=request_shutdown,
+                on_open_settings=gui.open_settings_dialog,
             )
             tray_ref.append(tray)
             tray_thread = threading.Thread(target=tray.run_blocking, daemon=True)

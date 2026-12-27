@@ -17,8 +17,10 @@ from air_remote.win_input import (
     INPUT_KEYBOARD,
     KEYEVENTF_KEYUP,
     VK_CONTROL,
+    VK_ESCAPE,
     VK_RETURN,
     VK_V,
+    VK_Z,
     Win32InputBackend,
     WindowTarget,
 )
@@ -393,3 +395,53 @@ def test_clipboard_marks_transient_only_during_borrow_not_restore() -> None:
     assert ops.transient_mark_calls == 1
     assert ops.transient_marked_during_texts == ["temporary draft"]
     assert ops.clip_text == "original plain text"
+
+
+def test_send_hotkey_whitelist_and_partial_modifier_release() -> None:
+    ops = FakeWin32Ops()
+    backend = _make_backend(ops)
+
+    # Single key Esc
+    res_esc = backend.send_hotkey("esc")
+    assert res_esc.status == "ok"
+    assert ops.send_batches[-1] == [(VK_ESCAPE, False), (VK_ESCAPE, True)]
+
+    # Combo Ctrl+Z partial insertion (2 of 4: Ctrl down + Z down) -> releases Z up + Ctrl up
+    ops_partial = FakeWin32Ops()
+    ops_partial.send_return_overrides = [2, 2]
+    res_undo = _make_backend(ops_partial).send_hotkey("undo")
+    assert res_undo.status == "input_partial"
+    assert ops_partial.send_batches[1] == [(VK_Z, True), (VK_CONTROL, True)]
+
+    # Unsupported action rejected without calling SendInput
+    ops_bad = FakeWin32Ops()
+    res_bad = _make_backend(ops_bad).send_hotkey("win_r")
+    assert res_bad.status == "unsupported"
+    assert ops_bad.send_batches == []
+
+
+def test_read_clipboard_plain_text_protects_non_text_and_truncates() -> None:
+    ops = FakeWin32Ops()
+    backend = _make_backend(ops)
+
+    # Empty
+    ops.set_empty()
+    assert backend.read_clipboard_plain_text()[0] == "empty"
+
+    # Protected image content -> rejected without modifying clipboard
+    ops.formats = [CF_BITMAP, CF_DIB]
+    ops.clip_text = None
+    seq_before = ops.seq
+    st, msg, trunc = backend.read_clipboard_plain_text()
+    assert st == "protected"
+    assert "图片" in msg
+    assert trunc is False
+    assert ops.seq == seq_before
+
+    # Plain text + truncation
+    ops.set_plain_text("abcdef123456")
+    st2, text2, trunc2 = backend.read_clipboard_plain_text(max_length=6)
+    assert st2 == "ok"
+    assert text2 == "abcdef"
+    assert trunc2 is True
+    assert ops.clip_text == "abcdef123456"

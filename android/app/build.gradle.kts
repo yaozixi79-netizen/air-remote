@@ -22,8 +22,8 @@ android {
         applicationId = "com.airremote.client"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.1.1"
+        versionCode = 4
+        versionName = "1.2.0"
         buildConfigField("String", "GITHUB_REPO", "\"yaozixi79-netizen/air-remote\"")
     }
 

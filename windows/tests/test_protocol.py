@@ -32,6 +32,8 @@ class FakeInputBackend:
         self.events: list[tuple] = []
         self.foreground = WindowTarget(hwnd=101, title="Codex - VS Code", process_name="Code.exe")
         self.submit_calls: list[tuple[str, int | None, str]] = []
+        self.hotkey_calls: list[str] = []
+        self.clipboard_pull_result: tuple[str, str, bool] = ("ok", "sample clip", False)
 
     def move_mouse_relative(self, dx: int, dy: int) -> None:
         self.events.append(("move", dx, dy))
@@ -59,6 +61,16 @@ class FakeInputBackend:
             return SubmitOutcome("window_changed", "窗口已切换")
         self.submit_calls.append((text, expected_hwnd, submit_mode))
         return SubmitOutcome("sent", "已发送")
+
+    def send_hotkey(self, action: str) -> SubmitOutcome:
+        self.hotkey_calls.append(action)
+        return SubmitOutcome("ok", "已执行快捷按键。")
+
+    def read_clipboard_plain_text(self, max_length: int = 20_000) -> tuple[str, str, bool]:
+        status, payload, truncated = self.clipboard_pull_result
+        if status == "ok" and len(payload) > max_length:
+            return ("ok", payload[:max_length], True)
+        return (status, payload, truncated)
 
 
 def test_win32_input_struct_size_on_x64() -> None:
@@ -437,3 +449,59 @@ def test_dual_end_target_locking_idempotency_and_guards(tmp_path: Path) -> None:
         },
     )
     assert r_cross_session is not None and r_cross_session["status"] == "no_target"
+
+
+def test_collaborative_hotkeys_clipboard_pull_and_draft_display(tmp_path: Path) -> None:
+    from air_remote.settings import HostSettings
+
+    state = {"settings": HostSettings(allow_hotkeys=True, allow_clipboard_pull=True)}
+    backend = FakeInputBackend()
+    store = PairingStore(storage_path=tmp_path / "paired.json")
+    ctrl = RemoteSessionController(
+        backend,
+        store,
+        settings_provider=lambda: state["settings"],
+    )
+    ctrl.attach_session("s1", "Xiaomi 14", client_version="1.1.1")
+    assert ctrl.connected_client_version == "1.1.1"
+    assert "hotkey" in ctrl.capabilities
+    assert "clipboard_pull" in ctrl.capabilities
+
+    # Draft lock display reflects current locked foreground window
+    assert ctrl.draft_locked_display is None
+    ctrl.handle_message("s1", {"type": "draft_begin", "beginId": "b1", "seq": 1})
+    assert ctrl.draft_locked_display == "Codex - VS Code (Code.exe)"
+    ctrl.handle_message("s1", {"type": "draft_cancel", "seq": 2})
+    assert ctrl.draft_locked_display is None
+
+    # Whitelisted hotkey succeeds; unknown hotkey rejected
+    hk_ok = ctrl.handle_message("s1", {"type": "hotkey", "action": "undo", "seq": 3})
+    assert hk_ok is not None and hk_ok["status"] == "ok"
+    assert backend.hotkey_calls == ["undo"]
+
+    hk_bad = ctrl.handle_message("s1", {"type": "hotkey", "action": "alt_f4", "seq": 4})
+    assert hk_bad is not None and hk_bad["status"] == "unsupported"
+    assert backend.hotkey_calls == ["undo"]
+
+    # Clipboard pull returns plain text
+    backend.clipboard_pull_result = ("ok", "Traceback: ValueError", False)
+    cp_ok = ctrl.handle_message("s1", {"type": "clipboard_pull", "requestId": "c1", "seq": 5})
+    assert cp_ok is not None and cp_ok["status"] == "ok"
+    assert cp_ok["text"] == "Traceback: ValueError"
+
+    # Disabling host capabilities immediately blocks both
+    state["settings"] = HostSettings(allow_hotkeys=False, allow_clipboard_pull=False)
+    assert "hotkey" not in ctrl.capabilities
+    assert "clipboard_pull" not in ctrl.capabilities
+    hk_off = ctrl.handle_message("s1", {"type": "hotkey", "action": "esc", "seq": 6})
+    assert hk_off is not None and hk_off["status"] == "disabled"
+    cp_off = ctrl.handle_message("s1", {"type": "clipboard_pull", "requestId": "c2", "seq": 7})
+    assert cp_off is not None and cp_off["status"] == "disabled"
+
+    # Pausing host also blocks both
+    state["settings"] = HostSettings(allow_hotkeys=True, allow_clipboard_pull=True)
+    ctrl.set_paused(True)
+    hk_paused = ctrl.handle_message("s1", {"type": "hotkey", "action": "esc", "seq": 8})
+    assert hk_paused is not None and hk_paused["status"] == "paused"
+    cp_paused = ctrl.handle_message("s1", {"type": "clipboard_pull", "requestId": "c3", "seq": 9})
+    assert cp_paused is not None and cp_paused["status"] == "paused"

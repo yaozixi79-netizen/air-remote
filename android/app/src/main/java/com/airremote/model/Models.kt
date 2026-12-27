@@ -4,6 +4,24 @@ object ProtocolConstants {
     const val PROTOCOL_VERSION = 3
 }
 
+object HostCapabilities {
+    const val HOST_STATE_PUSH = "host_state_push"
+    const val HOTKEY = "hotkey"
+    const val CLIPBOARD_PULL = "clipboard_pull"
+}
+
+enum class HotkeyAction(val wireValue: String, val label: String) {
+    ESC("esc", "Esc"),
+    ENTER("enter", "回车"),
+    BACKSPACE("backspace", "退格"),
+    UNDO("undo", "撤销"),
+    COPY("copy", "复制"),
+    PASTE("paste", "粘贴"),
+    PLAY_PAUSE("play_pause", "播放/暂停"),
+    VOL_DOWN("vol_down", "音量-"),
+    VOL_UP("vol_up", "音量+"),
+}
+
 data class DiscoveredHost(
     val hostId: String,
     val name: String,
@@ -57,5 +75,11 @@ data class DraftTarget(
 enum class SubmitMode(val wireValue: String) {
     ENTER("enter"),
     CTRL_ENTER("ctrl_enter"),
-    PASTE_ONLY("paste_only"),
+    PASTE_ONLY("paste_only");
+
+    companion object {
+        fun fromWireValue(raw: String?): SubmitMode {
+            return entries.firstOrNull { it.wireValue == raw } ?: ENTER
+        }
+    }
 }
