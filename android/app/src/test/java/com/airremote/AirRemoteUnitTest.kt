@@ -110,14 +110,24 @@ class AirRemoteUnitTest {
     }
 
     @Test
-    fun discoveryParserExtractsHostIdAndPrimaryIp() {
-        val json = """{"service":"air-remote","protocolVersion":2,"hostId":"abc12345","name":"DESKTOP-WIN11","ips":["192.168.1.100","198.18.0.1"],"wsPort":27183}"""
-        val host = LanDiscovery.parseDiscoveryResponse(json, "192.168.1.100")
+    fun discoveryParserExtractsHostIdPrimaryIpAndProtocolCompatibility() {
+        val v3Json = """{"service":"air-remote","protocolVersion":3,"tls":true,"serverVersion":"1.1.1","hostId":"abc12345","name":"DESKTOP-WIN11","ips":["192.168.1.100","198.18.0.1"],"wsPort":27183}"""
+        val host = LanDiscovery.parseDiscoveryResponse(v3Json, "192.168.1.100")
         assertNotNull(host)
         assertEquals("abc12345", host!!.hostId)
         assertEquals("DESKTOP-WIN11", host.name)
         assertEquals("192.168.1.100", host.primaryIp)
         assertEquals(27183, host.wsPort)
+        assertEquals(3, host.protocolVersion)
+        assertTrue(host.tls)
+        assertTrue(host.isCompatibleProtocol)
+
+        // Legacy v1.1.0 (protocolVersion 2, plaintext) is parsed for upgrade prompt but NOT compatible
+        val v2Json = """{"service":"air-remote","protocolVersion":2,"hostId":"old123","name":"OLD-PC","ips":["192.168.1.101"],"wsPort":27183}"""
+        val legacyHost = LanDiscovery.parseDiscoveryResponse(v2Json, "192.168.1.101")
+        assertNotNull(legacyHost)
+        assertEquals(2, legacyHost!!.protocolVersion)
+        assertFalse(legacyHost.isCompatibleProtocol)
 
         assertNull(LanDiscovery.parseDiscoveryResponse("""{"service":"other"}""", "10.0.0.2"))
     }

@@ -1,4 +1,4 @@
-"""Async WebSocket, interactive pairing approval, and UDP LAN discovery server."""
+"""Async WSS-only (TLS) WebSocket, interactive pairing approval, and UDP LAN discovery server."""
 
 from __future__ import annotations
 
@@ -13,15 +13,20 @@ from typing import Any, Callable
 
 from aiohttp import WSMsgType, web
 
-from .protocol import PairingStore, PendingPairRequest, RemoteSessionController
+from . import __version__
+from .certs import HostTlsIdentity, ensure_host_tls_identity
+from .protocol import (
+    PROTOCOL_VERSION,
+    PairingStore,
+    PendingPairRequest,
+    RemoteSessionController,
+)
 
 logger = logging.getLogger("air_remote.server")
 
 DEFAULT_UDP_PORT = 27182
 DEFAULT_WS_PORT = 27183
-DEFAULT_HTTPS_PORT = 27184
 DISCOVER_MAGIC = b"AIR_REMOTE_DISCOVER"
-PROTOCOL_VERSION = 2
 
 
 def rank_lan_ips(candidates: list[str]) -> list[str]:
@@ -98,16 +103,18 @@ class _UdpDiscoveryProtocol(asyncio.DatagramProtocol):
             return
         if data.strip() != DISCOVER_MAGIC:
             return
-        # Refresh LAN IPs dynamically in case Wi-Fi changed
-        self._server.lan_ips = get_lan_ips()
+        # Refresh LAN IPs dynamically in case Wi-Fi changed (and keep leaf SANs synced)
+        self._server.refresh_network_ips()
         payload = json.dumps(
             {
                 "service": "air-remote",
                 "protocolVersion": PROTOCOL_VERSION,
+                "serverVersion": __version__,
                 "hostId": self._server.pairing_store.host_id,
                 "name": socket.gethostname(),
                 "ips": self._server.lan_ips,
                 "wsPort": self._server.ws_port,
+                "tls": True,
             },
             ensure_ascii=False,
         ).encode("utf-8")
@@ -118,17 +125,14 @@ class _UdpDiscoveryProtocol(asyncio.DatagramProtocol):
 
 
 class AirRemoteServer:
-    """Runs LAN WebSocket control, interactive pairing approval, UDP discovery, and watchdog."""
+    """Runs LAN WSS-only control, interactive pairing approval, UDP discovery, and watchdog."""
 
     def __init__(
         self,
         controller: RemoteSessionController,
         pairing_store: PairingStore,
-        web_dir: Path | None = None,
         ws_port: int = DEFAULT_WS_PORT,
-        https_port: int = DEFAULT_HTTPS_PORT,
         udp_port: int = DEFAULT_UDP_PORT,
-        enable_https: bool = False,
         enable_udp: bool = True,
         cert_dir: Path | None = None,
         pair_request_timeout_s: float = 60.0,
@@ -136,21 +140,19 @@ class AirRemoteServer:
     ) -> None:
         self.controller = controller
         self.pairing_store = pairing_store
-        self.web_dir = web_dir
         self.ws_port = ws_port
-        self.https_port = https_port
         self.udp_port = udp_port
-        self.enable_https = enable_https
         self.enable_udp = enable_udp
-        self.cert_dir = cert_dir
+        self.cert_dir = cert_dir or (pairing_store.storage_dir / "certs")
         self.pair_request_timeout_s = pair_request_timeout_s
         self._on_pair_request = on_pair_request
         self.lan_ips = get_lan_ips()
+        self.tls_identity: HostTlsIdentity | None = None
 
         self._app = self._build_app()
         self._runner: web.AppRunner | None = None
         self._ws_site: web.TCPSite | None = None
-        self._https_site: web.TCPSite | None = None
+        self._ssl_ctx: ssl.SSLContext | None = None
         self._udp_transport: asyncio.DatagramTransport | None = None
         self._watchdog_task: asyncio.Task[None] | None = None
         self._active_ws: web.WebSocketResponse | None = None
@@ -163,39 +165,53 @@ class AirRemoteServer:
         app = web.Application()
         app.router.add_get("/api/info", self._handle_info)
         app.router.add_get("/ws", self._handle_ws)
-        if self.enable_https and self.web_dir and self.web_dir.exists():
-            app.router.add_get("/", self._handle_index)
-            app.router.add_static("/static", self.web_dir, show_index=False)
         return app
 
+    def _ensure_tls_identity_and_context(self) -> ssl.SSLContext:
+        identity = ensure_host_tls_identity(
+            host_id=self.pairing_store.host_id,
+            lan_ips=self.lan_ips,
+            cert_dir=self.cert_dir,
+        )
+        self.tls_identity = identity
+        if self._ssl_ctx is None:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            self._ssl_ctx = ctx
+        self._ssl_ctx.load_cert_chain(
+            str(identity.fullchain_path),
+            str(identity.server_key_path),
+        )
+        return self._ssl_ctx
+
+    def refresh_network_ips(self, custom_ips: list[str] | None = None) -> list[str]:
+        """Refresh LAN IP list and reissue leaf SANs (keeping persistent Host CA unchanged)."""
+        new_ips = rank_lan_ips(custom_ips) if custom_ips is not None else get_lan_ips()
+        ips_changed = set(new_ips) != set(self.lan_ips)
+        self.lan_ips = new_ips
+        if self._ssl_ctx is not None and (ips_changed or self.tls_identity is None):
+            try:
+                self._ensure_tls_identity_and_context()
+            except Exception as exc:
+                logger.warning("Failed to refresh leaf TLS cert for new LAN IPs: %s", exc)
+        return self.lan_ips
+
     async def start(self) -> None:
+        ssl_ctx = self._ensure_tls_identity_and_context()
+
         self._runner = web.AppRunner(self._app, access_log=None)
         await self._runner.setup()
 
-        self._ws_site = web.TCPSite(self._runner, host="0.0.0.0", port=self.ws_port)
+        # WSS-only listener: plaintext ws:// control is strictly disabled with no fallback.
+        self._ws_site = web.TCPSite(
+            self._runner,
+            host="0.0.0.0",
+            port=self.ws_port,
+            ssl_context=ssl_ctx,
+        )
         await self._ws_site.start()
         if self.ws_port == 0 and self._ws_site._server and self._ws_site._server.sockets:
             self.ws_port = int(self._ws_site._server.sockets[0].getsockname()[1])
-
-        if self.enable_https:
-            from .certs import ensure_local_https_cert
-
-            cert_path, key_path = ensure_local_https_cert(self.lan_ips, cert_dir=self.cert_dir)
-            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            ssl_ctx.load_cert_chain(str(cert_path), str(key_path))
-            self._https_site = web.TCPSite(
-                self._runner,
-                host="0.0.0.0",
-                port=self.https_port,
-                ssl_context=ssl_ctx,
-            )
-            await self._https_site.start()
-            if (
-                self.https_port == 0
-                and self._https_site._server
-                and self._https_site._server.sockets
-            ):
-                self.https_port = int(self._https_site._server.sockets[0].getsockname()[1])
 
         if self.enable_udp:
             loop = asyncio.get_running_loop()
@@ -275,19 +291,20 @@ class AirRemoteServer:
                     except Exception:
                         pass
 
-    async def _handle_index(self, request: web.Request) -> web.StreamResponse:
-        assert self.web_dir is not None
-        return web.FileResponse(self.web_dir / "index.html")
-
     async def _handle_info(self, request: web.Request) -> web.Response:
         return web.json_response(
             {
                 "service": "air-remote",
                 "protocolVersion": PROTOCOL_VERSION,
+                "serverVersion": __version__,
                 "hostId": self.pairing_store.host_id,
                 "name": socket.gethostname(),
                 "ips": self.lan_ips,
                 "wsPort": self.ws_port,
+                "tls": True,
+                "certFingerprint": (
+                    self.tls_identity.fingerprint_sha256 if self.tls_identity else ""
+                ),
                 "paired": self.pairing_store.paired_device is not None,
                 "connected": self.controller.active_session_id is not None,
                 "paused": self.controller.paused,
@@ -311,7 +328,6 @@ class AirRemoteServer:
         req: PendingPairRequest,
     ) -> tuple[bool, str]:
         """Wait for desktop approval, client cancel/close, or timeout."""
-        # Supersede any prior pending approval so there is no popup spam
         if self._pending_pair_future and not self._pending_pair_future.done():
             self._pending_pair_future.set_result(False)
 
@@ -351,6 +367,10 @@ class AirRemoteServer:
                 self._notify_pair_ui(None)
 
     async def _handle_ws(self, request: web.Request) -> web.WebSocketResponse:
+        # Defense-in-depth: never accept non-TLS WebSocket upgrades.
+        if not request.secure:
+            raise web.HTTPUpgradeRequired(text="TLS (WSS) is required.")
+
         self._enable_tcp_nodelay(request)
         ws = web.WebSocketResponse(max_msg_size=128 * 1024, autoping=True)
         await ws.prepare(request)
@@ -373,6 +393,28 @@ class AirRemoteServer:
             await ws.close()
             return ws
 
+        if not isinstance(first_msg, dict):
+            await ws.send_json({"type": "auth_error", "code": "BAD_JSON", "message": "无效消息格式。"})
+            await ws.close()
+            return ws
+
+        client_proto = first_msg.get("protocolVersion")
+        if client_proto != PROTOCOL_VERSION:
+            await ws.send_json(
+                {
+                    "type": "auth_error",
+                    "code": "PROTOCOL_MISMATCH",
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "serverVersion": __version__,
+                    "message": (
+                        f"协议版本不兼容（电脑端需要协议 v{PROTOCOL_VERSION} / AirRemote v{__version__}），"
+                        "请将电脑端和手机端都升级到最新版本后重新配对。"
+                    ),
+                }
+            )
+            await ws.close()
+            return ws
+
         msg_type = first_msg.get("type")
         issued_token: str | None = None
         device = None
@@ -391,6 +433,10 @@ class AirRemoteServer:
                     "requestId": req.request_id,
                     "verifyCode": req.verify_code,
                     "hostName": socket.gethostname(),
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "certFingerprint": (
+                        self.tls_identity.fingerprint_sha256 if self.tls_identity else ""
+                    ),
                     "expiresIn": int(self.pair_request_timeout_s),
                 }
             )
@@ -439,7 +485,7 @@ class AirRemoteServer:
                     {
                         "type": "auth_error",
                         "code": "INVALID_TOKEN",
-                        "message": "配对凭据已失效，请重新配对。",
+                        "message": "配对凭据已失效或协议已升级，请重新配对。",
                     }
                 )
                 await ws.close()
@@ -466,9 +512,13 @@ class AirRemoteServer:
         auth_ok: dict[str, Any] = {
             "type": "auth_ok",
             "sessionId": session_id,
+            "protocolVersion": PROTOCOL_VERSION,
             "hostId": self.pairing_store.host_id,
             "hostName": socket.gethostname(),
             "deviceName": device.device_name,
+            "certFingerprint": (
+                self.tls_identity.fingerprint_sha256 if self.tls_identity else ""
+            ),
             "paused": self.controller.paused,
         }
         if issued_token is not None:

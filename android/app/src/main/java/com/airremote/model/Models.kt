@@ -1,14 +1,24 @@
 package com.airremote.model
 
+object ProtocolConstants {
+    const val PROTOCOL_VERSION = 3
+}
+
 data class DiscoveredHost(
     val hostId: String,
     val name: String,
     val ips: List<String>,
     val wsPort: Int,
+    val protocolVersion: Int = 0,
+    val tls: Boolean = false,
+    val serverVersion: String = "",
     val lastSeenMs: Long = System.currentTimeMillis(),
 ) {
     val primaryIp: String
         get() = ips.firstOrNull() ?: ""
+
+    val isCompatibleProtocol: Boolean
+        get() = protocolVersion == ProtocolConstants.PROTOCOL_VERSION && tls
 }
 
 data class SavedHost(
@@ -17,6 +27,9 @@ data class SavedHost(
     val lastIp: String,
     val wsPort: Int,
     val token: String,
+    val certPem: String,
+    val certFingerprint: String,
+    val protocolVersion: Int = ProtocolConstants.PROTOCOL_VERSION,
 )
 
 data class AirMousePrefs(
@@ -30,11 +43,15 @@ data class AirMousePrefs(
 )
 
 data class DraftTarget(
+    val targetId: String,
+    val beginId: String,
+    val sessionId: String,
     val hwnd: Long,
     val title: String,
     val processName: String,
     val display: String,
     val isPassword: Boolean,
+    val valid: Boolean,
 )
 
 enum class SubmitMode(val wireValue: String) {

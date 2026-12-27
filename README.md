@@ -17,9 +17,9 @@
 | :--- | :--- |
 | **重力补偿体感空鼠** | 基于 `TYPE_GYROSCOPE + TYPE_GRAVITY` 重力投影算法，平拿、斜拿、竖拿都能保持水平移动；支持静止零偏校准、死区过滤、暂停回正不跳动，以及**按住拖拽时自动降速防抖**。 |
 | **实体音量键 + 触控板 + 滚轮** | 遥控页接管物理音量键（音量减 = 左键/按住拖拽，音量加 = 右键），同时配备屏幕触控板微调、双指/侧边条滚轮与一键「锁定拖拽」；无陀螺仪机型自动降级为触控板模式。 |
-| **先听写校对、再安全提交** | 复用手机任意输入法（搜狗 / 讯飞 / 微信 / 小艺 / Gboard 等）在手机草稿框内语音输入与改字，电脑目标框保持原样；点击「确认发送」后通过 **剪贴板原子粘贴（自动备份并还原原剪贴板）** 写入电脑，完美支持中文、Emoji 和多行文本。 |
-| **多重防误触与防卡死** | 断网或切后台 `1.5s` 内电脑自动松开左键；提交前校验前台目标窗口未变化且非密码框；`requestId` 幂等去重、丢回执绝不自动重发。 |
-| **零输入极速配对** | 局域网双广播自动发现电脑 → 手机点一下电脑名 → 核对 4 位数字 → 电脑弹窗点「允许并记住」瞬间连通；换 IP 后按 `hostId` 自动找回秒连，同时保留 4 位码与手填 IP 兜底。 |
+| **先听写校对、再安全提交** | 复用手机任意输入法（搜狗 / 讯飞 / 微信 / 小艺 / Gboard 等）在手机草稿框内语音输入与改字，电脑目标框保持原样；点击「确认发送」后通过 **剪贴板安全保护与原子粘贴（仅在空或纯文本时借用并准确还原；含图片/文件/富文本时先拒绝防覆盖；中途复制新内容不覆盖）** 写入电脑，完美支持中文、Emoji 和多行文本。 |
+| **多重防误触与防卡死** | 断网、暂停、切后台失焦或切草稿页时自动释放包括右键在内的全部按键；双端目标唯一 ID + 会话锁定，切换窗口不粘贴、密码框禁发；`SendInput` 实际注入数量校验与修饰键释放；`requestId` 幂等去重、失败或超时绝不自动重发。 |
+| **强制 WSS 加密配对与自愈重连** | 仅允许 **WSS (TLS)** 加密控制，禁用明文且不回落；Windows 每机持久化 TLS 身份（换 IP 不丢失）；首次配对（含手动 IP/PIN）须带外核对电脑与手机本地获取的证书指纹，再通过严格标准 TLS 校验绑定持久身份并完成交互确认；换 IP 后按 `hostId` 发现新地址并校验身份后自动秒连。 |
 | **全平台轻量独立成品** | Windows 端为无黑框高 DPI 暗色桌面单文件 `.exe`（支持托盘驻留、一键放行防火墙）；安卓端为全架构通用 `.apk`（无 HMS/GMS 依赖，零相机/定位/录音权限），内置 **设置 → 在线检查版本更新**。 |
 
 ---
@@ -32,10 +32,15 @@
    - 关闭窗口会自动最小化到右下角系统托盘后台运行；右键托盘图标可随时暂停、解除配对或彻底退出。
    - 如手机搜不到电脑，点击软件内的 **「一键放行防火墙」** 即可自动放行专用网络端口。
 2. **安卓手机端**：下载 `AirRemote-android.apk` 安装并打开（支持所有 Android 8.0+ 手机及兼容 APK 的鸿蒙 2–4 系统）。
-3. **同一 Wi-Fi 一键配对**：
-   - 打开手机 App 自动列出局域网内的电脑 → 点击电脑卡片；
-   - 核对手机与电脑上的 4 位数字 → 在电脑弹窗点击 **「允许并记住」** 即可开始控制；
-   - 后续打开 App 自动秒连，路由器重启换 IP 也能自动自愈重连。
+3. **同一 Wi-Fi 加密配对（v1.1.1 / 协议 v3）**：
+   - 打开手机 App 自动列出局域网内的电脑 → 点击电脑卡片（或手动填写 IP / 4 位配对码）；
+   - 手机本地抓取电脑 TLS 证书后弹窗显示 **证书指纹** → 与电脑窗口显示的「本机加密证书指纹」核对一致后点击继续；
+   - 核对手机与电脑上的 4 位数字 → 在电脑弹窗点击 **「允许并记住」** 即可开始加密控制；
+   - 后续打开 App 自动严格校验持久 TLS 身份并秒连，路由器重启换 IP 也能自愈重连。
+
+> **从 v1.1.0 升级到 v1.1.1 必读**（详见 [docs/UPGRADE-1.1.1.md](docs/UPGRADE-1.1.1.md)）：
+> 1. **双端同时升级并重新配对**：v1.1.1 升级至协议 v3 且强制 WSS 加密传输，旧版明文连接与旧配对凭据均已失效，需同时升级 Windows 端与 Android 端并在核对证书指纹后重新配对。
+> 2. **安卓正式签名变更**：v1.1.1 保留包名 `com.airremote.client`，但 Release 安装包改为正式签名（不再使用 debug 签名）。从旧版 debug 签名包升级时，安卓系统可能拒绝覆盖安装——请先**记录手机端设置中的灵敏度、死区、轴反转等偏好**，手动卸载旧版后再安装 v1.1.1 并重新配对。
 
 ---
 
@@ -67,24 +72,24 @@
 ```mermaid
 flowchart LR
     subgraph Android["Android App (Kotlin · minSdk 26)"]
-        S["陀螺仪 + 重力投影"] --> C["OkHttp WebSocket (TCP_NODELAY)"]
+        S["陀螺仪 + 重力投影"] --> C["OkHttp WSS / 严格 TLS 绑定 (TCP_NODELAY)"]
         K["音量键 / 触控板 / 滚轮状态机"] --> C
-        D["原生输入法草稿 & 确认发送"] --> C
-        U["UDP 双广播发现 & OTA 更新检查"]
+        D["双端目标锁定草稿 & 确认发送"] --> C
+        U["UDP 仅发现地址 & OTA 更新检查"]
     end
 
     subgraph Windows["Windows 11 Desktop (AirRemote.exe)"]
         UDP["UDP 发现应答 (27182)"]
-        WS["aiohttp WebSocket (27183)"]
-        G["心跳看门狗 (1s 自动松键) & 幂等防重发"]
-        IN["Win32 SendInput + 剪贴板原子注入"]
-        UI["高 DPI 暗色主界面 + 系统托盘"]
+        WS["aiohttp WSS-only (27183 · 持久主机 CA)"]
+        G["心跳看门狗 (1s 全键释放) & 双端目标锁"]
+        IN["Win32 SendInput 校验 + 剪贴板保护注入"]
+        UI["高 DPI 暗色主界面 (含证书指纹) + 系统托盘"]
         WS --> G --> IN
         UI --- WS
     end
 
-    U -. 局域网自动发现 / 换 IP 自愈 .-> UDP
-    C <== "LAN WebSocket + 250ms 心跳" ==> WS
+    U -. 局域网地址发现 / 换 IP 自愈 .-> UDP
+    C <== "LAN WSS (TLS 1.2/1.3) + 250ms 心跳" ==> WS
 ```
 
 ---
@@ -133,8 +138,19 @@ powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
 
 ### 2. Android 端测试与打包 APK
 可自动下载隔离的便携版 JDK 17 + Gradle 8.7 + Android SDK 34（不污染系统环境）：
+
+- **仅运行单测或打 Debug 包**（无需正式签名环境变量）：
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\android\setup_toolchain.ps1
+powershell -ExecutionPolicy Bypass -File .\android\build_apk.ps1 -BuildType Debug
+```
+
+- **打正式签名 Release 包**（`assembleRelease` 强制校验以下 4 个环境变量，缺失即构建失败，密钥不得写入仓库）：
+```powershell
+$env:AIRREMOTE_SIGNING_STORE_FILE     = "C:\path\to\airremote-release.jks"
+$env:AIRREMOTE_SIGNING_STORE_PASSWORD = "<keystore-password>"
+$env:AIRREMOTE_SIGNING_KEY_ALIAS      = "<key-alias>"
+$env:AIRREMOTE_SIGNING_KEY_PASSWORD   = "<key-password>"
 powershell -ExecutionPolicy Bypass -File .\android\build_apk.ps1
 # 产物输出至 dist\AirRemote-android.apk
 ```

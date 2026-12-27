@@ -262,7 +262,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="点一下搜到的电脑即可发起免密配对；请确保电脑已双击运行 AirRemote.exe。"
+                    android:text="点一下搜到的电脑，核对 TLS 证书指纹一致后即可加密配对 (WSS)；请确保电脑已运行 AirRemote v1.1.1。"
                     android:textColor="@color/text_muted"
                     android:textSize="12sp" />
 
@@ -297,7 +297,7 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="手动连接（路由器拦截广播或远离电脑时）"
+                    android:text="手动连接（路由器拦截广播或远离电脑时，仍须核对证书指纹）"
                     android:textColor="@color/text_primary"
                     android:textSize="14sp"
                     android:textStyle="bold" />

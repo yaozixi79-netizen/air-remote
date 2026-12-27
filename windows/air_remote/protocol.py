@@ -13,6 +13,7 @@ from typing import Any, Callable
 
 from .win_input import InputBackend, WindowTarget
 
+PROTOCOL_VERSION = 3
 ALLOWED_BUTTONS = frozenset({"left", "right", "middle"})
 ALLOWED_SUBMIT_MODES = frozenset({"enter", "ctrl_enter", "paste_only"})
 MAX_TEXT_LENGTH = 20_000
@@ -25,6 +26,7 @@ class PairedDevice:
     device_name: str
     token: str
     paired_at: float
+    protocol_version: int = PROTOCOL_VERSION
 
 
 @dataclass
@@ -41,6 +43,13 @@ class PendingPairRequest:
     remote_ip: str
     verify_code: str
     expires_at: float
+
+
+@dataclass(frozen=True)
+class LatchedDraftTarget:
+    target_id: str
+    session_id: str
+    target: WindowTarget
 
 
 def default_storage_path() -> Path:
@@ -64,8 +73,13 @@ class PairingStore:
         self._active_pin: ActivePin | None = None
         self._pending_request: PendingPairRequest | None = None
         self._paired: PairedDevice | None = None
+        self._legacy_credentials_cleared: bool = False
         self._host_id: str = self._load_or_create_host_id()
         self._load()
+
+    @property
+    def storage_dir(self) -> Path:
+        return self._path.parent
 
     @property
     def host_id(self) -> str:
@@ -74,6 +88,10 @@ class PairingStore:
     @property
     def paired_device(self) -> PairedDevice | None:
         return self._paired
+
+    @property
+    def legacy_credentials_cleared(self) -> bool:
+        return self._legacy_credentials_cleared
 
     @property
     def active_pin(self) -> ActivePin | None:
@@ -132,8 +150,10 @@ class PairingStore:
             device_name=label[:64],
             token=secrets.token_urlsafe(32),
             paired_at=self._clock(),
+            protocol_version=PROTOCOL_VERSION,
         )
         self._paired = device
+        self._legacy_credentials_cleared = False
         self._save()
         return device
 
@@ -162,13 +182,17 @@ class PairingStore:
             device_name=safe_name,
             token=secrets.token_urlsafe(32),
             paired_at=self._clock(),
+            protocol_version=PROTOCOL_VERSION,
         )
         self._paired = device
+        self._legacy_credentials_cleared = False
         self._save()
         return device
 
     def verify_token(self, token: str) -> PairedDevice | None:
         if not self._paired or not token:
+            return None
+        if self._paired.protocol_version != PROTOCOL_VERSION:
             return None
         if secrets.compare_digest(str(token), self._paired.token):
             return self._paired
@@ -210,11 +234,22 @@ class PairingStore:
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
             if isinstance(raw, dict) and raw.get("token") and raw.get("device_id"):
+                stored_proto = int(raw.get("protocol_version", 0))
+                if stored_proto != PROTOCOL_VERSION:
+                    # Invalidate legacy pre-v1.1.1 credentials so clients must re-pair over pinned WSS.
+                    self._paired = None
+                    self._legacy_credentials_cleared = True
+                    try:
+                        self._path.unlink()
+                    except OSError:
+                        pass
+                    return
                 self._paired = PairedDevice(
                     device_id=str(raw["device_id"]),
                     device_name=str(raw.get("device_name", "Android Phone")),
                     token=str(raw["token"]),
                     paired_at=float(raw.get("paired_at", 0.0)),
+                    protocol_version=stored_proto,
                 )
         except (OSError, ValueError, TypeError):
             self._paired = None
@@ -225,6 +260,7 @@ class PairingStore:
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
+                "protocol_version": self._paired.protocol_version,
                 "device_id": self._paired.device_id,
                 "device_name": self._paired.device_name,
                 "token": self._paired.token,
@@ -285,7 +321,8 @@ class RemoteSessionController:
         self._last_seq: int = -1
         self._last_activity_mono: float = 0.0
         self._pressed_buttons: set[str] = set()
-        self._latched_target: WindowTarget | None = None
+        self._latched_target: LatchedDraftTarget | None = None
+        self._latched_invalid_reason: str | None = None
         self._processed_requests: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
     @property
@@ -294,7 +331,15 @@ class RemoteSessionController:
 
     @property
     def latched_target(self) -> WindowTarget | None:
-        return self._latched_target
+        return self._latched_target.target if self._latched_target is not None else None
+
+    @property
+    def latched_target_id(self) -> str | None:
+        return self._latched_target.target_id if self._latched_target is not None else None
+
+    def _clear_latched_target(self, reason: str | None = None) -> None:
+        self._latched_target = None
+        self._latched_invalid_reason = reason
 
     def _notify(self) -> None:
         if self._on_state_change:
@@ -305,7 +350,7 @@ class RemoteSessionController:
         self.active_session_id = session_id
         self.connected_device_name = device_name
         self._last_seq = -1
-        self._latched_target = None
+        self._clear_latched_target()
         self._last_activity_mono = self._mono()
         self._notify()
 
@@ -315,7 +360,7 @@ class RemoteSessionController:
         self.release_all_buttons()
         self.active_session_id = None
         self.connected_device_name = None
-        self._latched_target = None
+        self._clear_latched_target()
         self._notify()
 
     def unpair_and_disconnect(self) -> None:
@@ -323,13 +368,14 @@ class RemoteSessionController:
         self.release_all_buttons()
         self.active_session_id = None
         self.connected_device_name = None
-        self._latched_target = None
+        self._clear_latched_target()
         self._notify()
 
     def set_paused(self, paused: bool) -> None:
         self.paused = paused
         if paused:
             self.release_all_buttons()
+            self._clear_latched_target()
         self._notify()
 
     def release_all_buttons(self) -> None:
@@ -345,7 +391,7 @@ class RemoteSessionController:
             self.release_all_buttons()
             self.active_session_id = None
             self.connected_device_name = None
-            self._latched_target = None
+            self._clear_latched_target()
             self._notify()
             return True
         return False
@@ -381,10 +427,22 @@ class RemoteSessionController:
             return None
 
         if self.paused:
-            if msg_type in ("draft_begin", "text_submit"):
+            if msg_type == "draft_begin":
+                self._clear_latched_target()
                 return {
                     "type": "error",
                     "code": "PAUSED",
+                    "beginId": str(msg.get("beginId", "")),
+                    "message": "电脑端已暂停遥控，请在桌面软件恢复后再试。",
+                }
+            if msg_type == "text_submit":
+                req_id = str(msg.get("requestId", "")).strip()
+                if req_id and req_id in self._processed_requests:
+                    return self._processed_requests[req_id]
+                return {
+                    "type": "text_result",
+                    "requestId": req_id,
+                    "status": "paused",
                     "message": "电脑端已暂停遥控，请在桌面软件恢复后再试。",
                 }
             return None
@@ -416,23 +474,63 @@ class RemoteSessionController:
 
         if msg_type == "draft_begin":
             self.release_all_buttons()
+            begin_id = str(msg.get("beginId", "")).strip()
             target = self._backend.get_foreground_target()
-            self._latched_target = target
+            if target.hwnd <= 0:
+                self._clear_latched_target(reason="no_target")
+                return {
+                    "type": "draft_target",
+                    "targetId": "",
+                    "beginId": begin_id,
+                    "sessionId": session_id,
+                    "hwnd": target.hwnd,
+                    "title": target.title,
+                    "processName": target.process_name,
+                    "display": "未检测到有效前台窗口",
+                    "isPassword": False,
+                    "valid": False,
+                }
+            if target.is_password:
+                self._clear_latched_target(reason="password_field")
+                return {
+                    "type": "draft_target",
+                    "targetId": "",
+                    "beginId": begin_id,
+                    "sessionId": session_id,
+                    "hwnd": target.hwnd,
+                    "title": target.title,
+                    "processName": target.process_name,
+                    "display": target.display_label(),
+                    "isPassword": True,
+                    "valid": False,
+                }
+
+            target_id = f"tgt_{secrets.token_hex(8)}"
+            self._latched_target = LatchedDraftTarget(
+                target_id=target_id,
+                session_id=session_id,
+                target=target,
+            )
+            self._latched_invalid_reason = None
             return {
                 "type": "draft_target",
+                "targetId": target_id,
+                "beginId": begin_id,
+                "sessionId": session_id,
                 "hwnd": target.hwnd,
                 "title": target.title,
                 "processName": target.process_name,
                 "display": target.display_label(),
-                "isPassword": target.is_password,
+                "isPassword": False,
+                "valid": True,
             }
 
         if msg_type == "draft_cancel":
-            self._latched_target = None
+            self._clear_latched_target()
             return {"type": "draft_cancelled"}
 
         if msg_type == "text_submit":
-            return self._handle_text_submit(msg)
+            return self._handle_text_submit(session_id, msg)
 
         return {"type": "error", "code": "UNKNOWN_TYPE", "message": f"不支持的消息类型: {msg_type}"}
 
@@ -469,7 +567,7 @@ class RemoteSessionController:
         if delta != 0:
             self._backend.mouse_wheel(delta)
 
-    def _handle_text_submit(self, msg: dict[str, Any]) -> dict[str, Any]:
+    def _handle_text_submit(self, session_id: str, msg: dict[str, Any]) -> dict[str, Any]:
         request_id = str(msg.get("requestId", "")).strip()
         if not request_id:
             return {
@@ -479,6 +577,8 @@ class RemoteSessionController:
                 "message": "缺少请求编号。",
             }
 
+        # Idempotency check runs before target-lock checks so replayed requestIds
+        # always return the original outcome without executing a second paste.
         if request_id in self._processed_requests:
             return self._processed_requests[request_id]
 
@@ -498,19 +598,55 @@ class RemoteSessionController:
                 "message": f"文本长度超过上限 ({MAX_TEXT_LENGTH} 字符)。",
             }
 
+        latched = self._latched_target
+        if latched is None:
+            if self._latched_invalid_reason == "password_field":
+                resp = {
+                    "type": "text_result",
+                    "requestId": request_id,
+                    "status": "password_field",
+                    "message": "目标窗口为密码输入框，已禁止发送，请切换普通输入框后刷新目标。",
+                }
+            else:
+                resp = {
+                    "type": "text_result",
+                    "requestId": request_id,
+                    "status": "no_target",
+                    "message": "未锁定有效目标窗口，请先刷新目标窗口后再发送。",
+                }
+            self._remember_request(request_id, resp)
+            return resp
+
+        if latched.session_id != session_id or latched.target.hwnd <= 0 or latched.target.is_password:
+            self._clear_latched_target()
+            resp = {
+                "type": "text_result",
+                "requestId": request_id,
+                "status": "no_target",
+                "message": "目标锁定已失效，请重新刷新目标窗口。",
+            }
+            self._remember_request(request_id, resp)
+            return resp
+
+        req_target_id = str(msg.get("targetId", "")).strip()
+        if not req_target_id or not secrets.compare_digest(req_target_id, latched.target_id):
+            resp = {
+                "type": "text_result",
+                "requestId": request_id,
+                "status": "target_mismatch",
+                "message": "目标窗口锁定已过期或不匹配，请点击刷新目标后重试。",
+            }
+            self._remember_request(request_id, resp)
+            return resp
+
         submit_mode = str(msg.get("submitMode", "enter"))
         if submit_mode not in ALLOWED_SUBMIT_MODES:
             submit_mode = "enter"
 
         self.release_all_buttons()
-        expected_hwnd = (
-            self._latched_target.hwnd
-            if self._latched_target and self._latched_target.hwnd > 0
-            else None
-        )
         outcome = self._backend.paste_and_submit(
             text=text,
-            expected_hwnd=expected_hwnd,
+            expected_hwnd=latched.target.hwnd,
             submit_mode=submit_mode,
         )
 
@@ -521,8 +657,14 @@ class RemoteSessionController:
             "message": outcome.message,
         }
         self._remember_request(request_id, resp)
-        if outcome.status == "sent":
-            self._latched_target = None
+        if outcome.status in (
+            "sent",
+            "window_changed",
+            "window_changed_after_paste",
+            "password_field",
+            "no_target",
+        ):
+            self._clear_latched_target()
         return resp
 
     def _remember_request(self, request_id: str, resp: dict[str, Any]) -> None:

@@ -7,23 +7,38 @@ enum class DragOwner {
     DRAG_LOCK,
 }
 
+enum class RightButtonSource {
+    VOLUME_UP,
+    SCREEN_RIGHT,
+}
+
 enum class DragAction {
     NONE,
     SEND_LEFT_DOWN,
     SEND_LEFT_UP,
+    SEND_RIGHT_DOWN,
+    SEND_RIGHT_UP,
     SEND_RELEASE_ALL,
 }
 
 /**
- * Single-owner drag state machine coordinating physical Volume Down, Screen Left button,
- * and Drag Lock without duplicate down/up events or accidental interruption.
+ * Single-owner left-drag + tracked right-button state machine coordinating physical Volume Down/Up,
+ * Screen Left/Right buttons, and Drag Lock without duplicate down/up events or stuck buttons.
  */
 class DragStateMachine {
     var owner: DragOwner = DragOwner.NONE
         private set
 
+    private val rightHolders = mutableSetOf<RightButtonSource>()
+
     val isDragging: Boolean
         get() = owner != DragOwner.NONE
+
+    val isRightPressed: Boolean
+        get() = rightHolders.isNotEmpty()
+
+    val hasAnyPressedButton: Boolean
+        get() = owner != DragOwner.NONE || rightHolders.isNotEmpty()
 
     fun onVolumeDownPressed(repeatCount: Int): DragAction {
         if (repeatCount > 0) return DragAction.NONE
@@ -72,9 +87,33 @@ class DragStateMachine {
         }
     }
 
+    fun onVolumeUpPressed(repeatCount: Int): DragAction {
+        if (repeatCount > 0) return DragAction.NONE
+        val wasPressed = isRightPressed
+        rightHolders.add(RightButtonSource.VOLUME_UP)
+        return if (!wasPressed) DragAction.SEND_RIGHT_DOWN else DragAction.NONE
+    }
+
+    fun onVolumeUpReleased(): DragAction {
+        if (!rightHolders.remove(RightButtonSource.VOLUME_UP)) return DragAction.NONE
+        return if (!isRightPressed) DragAction.SEND_RIGHT_UP else DragAction.NONE
+    }
+
+    fun onScreenRightDown(): DragAction {
+        val wasPressed = isRightPressed
+        rightHolders.add(RightButtonSource.SCREEN_RIGHT)
+        return if (!wasPressed) DragAction.SEND_RIGHT_DOWN else DragAction.NONE
+    }
+
+    fun onScreenRightUp(): DragAction {
+        if (!rightHolders.remove(RightButtonSource.SCREEN_RIGHT)) return DragAction.NONE
+        return if (!isRightPressed) DragAction.SEND_RIGHT_UP else DragAction.NONE
+    }
+
     fun forceReleaseAll(): DragAction {
-        if (owner == DragOwner.NONE) return DragAction.NONE
+        if (!hasAnyPressedButton) return DragAction.NONE
         owner = DragOwner.NONE
+        rightHolders.clear()
         return DragAction.SEND_RELEASE_ALL
     }
 }

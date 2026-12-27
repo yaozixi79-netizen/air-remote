@@ -15,7 +15,7 @@ from PIL import ImageTk
 
 from . import GITHUB_RELEASES_URL, __version__
 from .protocol import PairingStore, PendingPairRequest, RemoteSessionController
-from .server import AirRemoteServer, get_lan_ips
+from .server import AirRemoteServer
 from .tray import make_icon_image
 
 BG = "#0b0e14"
@@ -319,6 +319,37 @@ class AirRemoteWindow:
         )
         self._paired_lbl.pack(anchor="w")
 
+        # Persistent TLS Identity Fingerprint Box (for out-of-band verification on first pairing)
+        fp_box = tk.Frame(info_card, bg=BG, padx=self.dp(10), pady=self.dp(8))
+        fp_box.pack(fill="x", pady=(self.dp(8), 0))
+
+        tk.Label(
+            fp_box,
+            text="本机加密证书指纹 (WSS / 首次配对请在手机核对一致)",
+            bg=BG,
+            fg=MUTED,
+            font=(FONT_FAMILY, 8),
+        ).pack(anchor="w")
+
+        self._fp_short_lbl = tk.Label(
+            fp_box,
+            text="加载中...",
+            bg=BG,
+            fg="#fde047",
+            font=("Consolas", 11, "bold"),
+        )
+        self._fp_short_lbl.pack(anchor="w", pady=(self.dp(2), 0))
+
+        self._fp_full_lbl = tk.Label(
+            fp_box,
+            text="",
+            bg=BG,
+            fg=MUTED,
+            font=("Consolas", 8),
+            justify="left",
+        )
+        self._fp_full_lbl.pack(anchor="w", pady=(self.dp(2), 0))
+
         # Card 2 (Dynamic): Interactive Pair Approval Card
         self._approval_card = self._make_card(
             self._container,
@@ -497,11 +528,16 @@ class AirRemoteWindow:
 
         self._toast_lbl = tk.Label(
             footer,
-            text="关闭窗口将最小化到右下角托盘；右键托盘可彻底退出",
+            text=(
+                "已升级至 v1.1.1 加密传输协议，旧版配对凭据已失效，请升级手机端并重新配对"
+                if self._pairing.legacy_credentials_cleared
+                else "仅允许 WSS 加密连接；关闭窗口将最小化到右下角托盘，右键托盘可彻底退出"
+            ),
             bg=BG,
-            fg=MUTED,
+            fg="#fcd34d" if self._pairing.legacy_credentials_cleared else MUTED,
             font=(FONT_FAMILY, 8),
             justify="left",
+            wraplength=self.dp(360),
         )
         self._toast_lbl.pack(side="left")
 
@@ -566,7 +602,12 @@ class AirRemoteWindow:
         if req is not None:
             model_part = f" ({req.device_model})" if req.device_model else ""
             ip_part = f" · 来源 IP：{req.remote_ip}" if req.remote_ip else ""
-            self._approval_desc.config(text=f"设备：{req.device_name}{model_part}{ip_part}")
+            fp_part = (
+                f"\n本机指纹：{self._server.tls_identity.short_fingerprint}"
+                if self._server.tls_identity is not None
+                else ""
+            )
+            self._approval_desc.config(text=f"设备：{req.device_name}{model_part}{ip_part}{fp_part}")
             self._approval_code.config(text=f"请核对手机数字：{req.verify_code}")
             if not self._approval_card.winfo_ismapped():
                 self._approval_card.pack(fill="x", pady=(0, self.dp(12)), before=self._pin_card)
@@ -591,7 +632,15 @@ class AirRemoteWindow:
             return
 
         primary_ip = self._server.lan_ips[0] if self._server.lan_ips else "127.0.0.1"
-        self._ip_lbl.config(text=f"{primary_ip} : {self._server.ws_port}")
+        self._ip_lbl.config(text=f"wss://{primary_ip}:{self._server.ws_port}")
+
+        tls_id = self._server.tls_identity
+        if tls_id is not None:
+            self._fp_short_lbl.config(text=tls_id.short_fingerprint)
+            self._fp_full_lbl.config(text=tls_id.formatted_fingerprint)
+        else:
+            self._fp_short_lbl.config(text="正在初始化 TLS 身份...")
+            self._fp_full_lbl.config(text="")
 
         if self._controller.paused:
             self._badge_lbl.config(text="● 已暂停遥控", bg="#451a03", fg="#fcd34d")
@@ -612,9 +661,13 @@ class AirRemoteWindow:
 
         paired = self._pairing.paired_device
         if paired:
-            self._paired_lbl.config(text=f"已记住设备：{paired.device_name}（下次打开 App 自动秒连）")
+            self._paired_lbl.config(text=f"已记住设备：{paired.device_name}（已绑定 TLS 加密身份，下次自动秒连）")
+        elif self._pairing.legacy_credentials_cleared:
+            self._paired_lbl.config(
+                text="旧版明文配对凭据已失效：请将手机升级至 v1.1.1 并核对下方证书指纹重新配对"
+            )
         else:
-            self._paired_lbl.config(text="尚未配对手机：在安卓 App 首页点选本电脑即可免密配对")
+            self._paired_lbl.config(text="尚未配对手机：在安卓 App 点选本电脑并核对证书指纹后即可配对")
 
         pin = self._pairing.active_pin
         if pin:
@@ -636,9 +689,16 @@ class AirRemoteWindow:
         self._set_toast(f"已复制局域网 IP：{ip}")
 
     def _refresh_network(self) -> None:
-        self._server.lan_ips = get_lan_ips()
-        self._refresh_ui()
-        self._set_toast(f"已刷新网络：{self._server.lan_ips[0]}")
+        def _do() -> None:
+            ips = self._server.refresh_network_ips()
+            self.notify_state_changed()
+            if not self._closing:
+                try:
+                    self.root.after(0, lambda: self._set_toast(f"已刷新网络与证书地址：{ips[0]}"))
+                except Exception:
+                    pass
+
+        self._loop.call_soon_threadsafe(_do)
 
     def _generate_new_pin(self) -> None:
         pin = self._pairing.generate_pin(ttl_seconds=120.0)

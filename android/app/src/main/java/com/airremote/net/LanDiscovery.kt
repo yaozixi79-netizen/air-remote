@@ -13,6 +13,10 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.SocketTimeoutException
 
+/**
+ * UDP LAN discovery is strictly address discovery only.
+ * Host TLS identity is NEVER trusted from UDP and must always be verified via TLS + out-of-band confirmation.
+ */
 object LanDiscovery {
     const val UDP_PORT = 27182
     private val DISCOVER_BYTES = "AIR_REMOTE_DISCOVER".toByteArray(Charsets.UTF_8)
@@ -24,6 +28,9 @@ object LanDiscovery {
             val name = obj.optString("name").ifBlank { senderIp }
             val hostId = obj.optString("hostId").ifBlank { name }
             val wsPort = obj.optInt("wsPort", 27183)
+            val protocolVersion = obj.optInt("protocolVersion", 0)
+            val tls = obj.optBoolean("tls", false)
+            val serverVersion = obj.optString("serverVersion", "")
             val ips = mutableListOf<String>()
             val arr = obj.optJSONArray("ips")
             if (arr != null) {
@@ -36,7 +43,15 @@ object LanDiscovery {
                 ips.add(0, senderIp)
             }
             if (ips.isEmpty()) return null
-            DiscoveredHost(hostId = hostId, name = name, ips = ips, wsPort = wsPort)
+            DiscoveredHost(
+                hostId = hostId,
+                name = name,
+                ips = ips,
+                wsPort = wsPort,
+                protocolVersion = protocolVersion,
+                tls = tls,
+                serverVersion = serverVersion,
+            )
         } catch (_: Exception) {
             null
         }

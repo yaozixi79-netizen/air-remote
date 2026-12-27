@@ -23,9 +23,9 @@ New-Item -ItemType Directory -Force -Path $DistDir, $AssetsDir | Out-Null
     --distpath "$DistDir" `
     --workpath "$BuildDir" `
     --specpath "$BuildDir" `
-    --exclude-module "cryptography" `
     --exclude-module "pytest" `
     --exclude-module "_pytest" `
+    --collect-submodules "cryptography" `
     --hidden-import "pystray._win32" `
     --hidden-import "PIL._tkinter_finder" `
     (Join-Path $WinRoot "main.py")

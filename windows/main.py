@@ -90,7 +90,6 @@ def main() -> None:
         pairing_store=pairing,
         ws_port=args.ws_port,
         udp_port=args.udp_port,
-        enable_https=False,
         enable_udp=True,
         on_pair_request=on_pair_request,
     )
@@ -144,9 +143,15 @@ def main() -> None:
 
     try:
         if args.headless:
+            fp_short = (
+                server.tls_identity.short_fingerprint
+                if server.tls_identity is not None
+                else "unavailable"
+            )
             print(
-                f"AirRemote headless running on {server.lan_ips[0]}:{server.ws_port} "
-                f"(UDP {server.udp_port}), PIN={pairing.active_pin.pin if pairing.active_pin else 'none'}",
+                f"AirRemote headless WSS running on wss://{server.lan_ips[0]}:{server.ws_port}/ws "
+                f"(UDP {server.udp_port}), TLS_FP={fp_short}, "
+                f"PIN={pairing.active_pin.pin if pairing.active_pin else 'none'}",
                 flush=True,
             )
             try:

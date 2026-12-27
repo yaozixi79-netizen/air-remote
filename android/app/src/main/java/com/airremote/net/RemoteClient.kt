@@ -1,7 +1,9 @@
 package com.airremote.net
 
 import com.airremote.model.DraftTarget
+import com.airremote.model.ProtocolConstants
 import com.airremote.model.SubmitMode
+import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -13,16 +15,35 @@ import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
 import javax.net.SocketFactory
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 interface RemoteClientListener {
-    fun onPairPending(requestId: String, verifyCode: String, hostName: String, expiresIn: Int)
-    fun onConnected(hostId: String, hostName: String, ip: String, wsPort: Int, issuedToken: String?, paused: Boolean)
+    fun onPairPending(
+        requestId: String,
+        verifyCode: String,
+        hostName: String,
+        expiresIn: Int,
+        certFingerprint: String,
+    )
+
+    fun onConnected(
+        sessionId: String,
+        hostId: String,
+        hostName: String,
+        ip: String,
+        wsPort: Int,
+        issuedToken: String?,
+        certPem: String,
+        certFingerprint: String,
+        paused: Boolean,
+    )
+
     fun onAuthError(code: String, message: String)
     fun onHostPausedChanged(paused: Boolean)
     fun onDraftTarget(target: DraftTarget)
+    fun onDraftBeginPaused(beginId: String, message: String)
     fun onTextResult(requestId: String, status: String, message: String)
     fun onDisconnected(reason: String)
 }
@@ -41,71 +62,143 @@ private class TcpNoDelaySocketFactory : SocketFactory() {
         configure(base.createSocket(address, port, localAddress, localPort))
 }
 
+/**
+ * Strict WSS-only WebSocket client.
+ * - Uses standard TrustManagerFactory pinned to the host's persistent CA certificate.
+ * - Uses OkHttp's default strict HostnameVerifier (never disabled / never trust-all).
+ * - Verifies handshake peer certificates match the pinned identity before sending any token/PIN.
+ * - Serializes sequence allocation, move flushing, and frame sends via [OrderedCommandSender].
+ */
 class RemoteClient(private val listener: RemoteClientListener) {
 
-    private val httpClient = OkHttpClient.Builder()
-        .socketFactory(TcpNoDelaySocketFactory())
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .build()
-
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
-    private val seqGen = AtomicLong(0)
-    private val pendingDx = AtomicInteger(0)
-    private val pendingDy = AtomicInteger(0)
+    private val sender = OrderedCommandSender()
 
+    @Volatile private var activeHttpClient: OkHttpClient? = null
     @Volatile private var ws: WebSocket? = null
     @Volatile private var authenticated = false
     @Volatile private var targetIp = ""
     @Volatile private var targetPort = 27183
+    @Volatile private var activeCertPem = ""
+    @Volatile private var activeCertFingerprint = ""
     @Volatile private var heartbeatFuture: ScheduledFuture<*>? = null
     @Volatile private var moveFlushFuture: ScheduledFuture<*>? = null
 
     val isConnected: Boolean
-        get() = ws != null && authenticated
+        get() = ws != null && authenticated && sender.isActive
 
-    fun connectWithToken(ip: String, port: Int, token: String) {
-        val hello = JSONObject().put("type", "auth").put("token", token)
-        openSocket(ip, port, hello)
+    fun connectWithToken(
+        ip: String,
+        port: Int,
+        token: String,
+        pinnedCaCertPem: String,
+        expectedFingerprintSha256: String,
+    ) {
+        val hello = JSONObject()
+            .put("type", "auth")
+            .put("protocolVersion", ProtocolConstants.PROTOCOL_VERSION)
+            .put("token", token)
+        openPinnedWss(ip, port, pinnedCaCertPem, expectedFingerprintSha256, hello)
     }
 
-    fun requestInteractivePair(ip: String, port: Int, deviceName: String, deviceModel: String) {
+    fun requestInteractivePair(
+        ip: String,
+        port: Int,
+        deviceName: String,
+        deviceModel: String,
+        confirmedCaCertPem: String,
+        confirmedFingerprintSha256: String,
+    ) {
         val hello = JSONObject()
             .put("type", "pair_request")
+            .put("protocolVersion", ProtocolConstants.PROTOCOL_VERSION)
             .put("deviceName", deviceName)
             .put("deviceModel", deviceModel)
-        openSocket(ip, port, hello)
+        openPinnedWss(ip, port, confirmedCaCertPem, confirmedFingerprintSha256, hello)
     }
 
-    fun pairWithPin(ip: String, port: Int, pin: String, deviceName: String) {
+    fun pairWithPin(
+        ip: String,
+        port: Int,
+        pin: String,
+        deviceName: String,
+        confirmedCaCertPem: String,
+        confirmedFingerprintSha256: String,
+    ) {
         val hello = JSONObject()
             .put("type", "pair")
+            .put("protocolVersion", ProtocolConstants.PROTOCOL_VERSION)
             .put("pin", pin.trim())
             .put("deviceName", deviceName)
-        openSocket(ip, port, hello)
+        openPinnedWss(ip, port, confirmedCaCertPem, confirmedFingerprintSha256, hello)
     }
 
-    private fun openSocket(ip: String, port: Int, helloMsg: JSONObject) {
+    private fun openPinnedWss(
+        ip: String,
+        port: Int,
+        pinnedCaCertPem: String,
+        expectedFingerprintSha256: String,
+        helloMsg: JSONObject,
+    ) {
         disconnect()
+
+        val pinnedConfig = try {
+            TlsPinning.buildPinnedSslConfigFromPem(pinnedCaCertPem)
+        } catch (e: Exception) {
+            listener.onAuthError("INVALID_PINNED_CERT", "本地保存的主机加密证书无效，请重新配对。")
+            return
+        }
+
+        val expectedNorm = TlsPinning.normalizeFingerprint(expectedFingerprintSha256)
+        if (expectedNorm.isEmpty() || expectedNorm != pinnedConfig.expectedFingerprintSha256) {
+            listener.onAuthError("TLS_PIN_MISMATCH", "证书指纹校验不一致，已中止连接并保护凭据。")
+            return
+        }
+
         targetIp = ip
         targetPort = port
+        activeCertPem = pinnedCaCertPem
+        activeCertFingerprint = pinnedConfig.expectedFingerprintSha256
         authenticated = false
-        seqGen.set(0)
-        pendingDx.set(0)
-        pendingDy.set(0)
+
+        // Standard strict TLS: pinned TrustManagerFactory + default OkHostnameVerifier + MODERN_TLS.
+        val pinnedClient = OkHttpClient.Builder()
+            .socketFactory(TcpNoDelaySocketFactory())
+            .sslSocketFactory(pinnedConfig.sslSocketFactory, pinnedConfig.trustManager)
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+        activeHttpClient = pinnedClient
 
         val request = Request.Builder()
-            .url("ws://$ip:$port/ws")
+            .url("wss://$ip:$port/ws")
             .build()
 
-        ws = httpClient.newWebSocket(request, object : WebSocketListener() {
+        ws = pinnedClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== ws) {
+                    webSocket.close(1000, null)
+                    return
+                }
+                val peerCerts = response.handshake?.peerCertificates
+                val verified = TlsPinning.verifyPeerChainMatchesPinnedCa(
+                    peerCerts = peerCerts,
+                    pinnedCaCert = pinnedConfig.pinnedCaCert,
+                    expectedFingerprintSha256 = pinnedConfig.expectedFingerprintSha256,
+                )
+                if (!verified) {
+                    cleanupSocketState()
+                    webSocket.close(1008, "TLS identity mismatch")
+                    listener.onAuthError("TLS_PIN_MISMATCH", "服务器 TLS 身份与绑定指纹不一致，已拒绝发送凭据。")
+                    return
+                }
                 webSocket.send(helloMsg.toString())
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (webSocket !== ws) return
-                handleMessage(text)
+                handleMessage(webSocket, text)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -126,15 +219,33 @@ class RemoteClient(private val listener: RemoteClientListener) {
                 val wasAuth = authenticated
                 cleanupSocketState()
                 if (wasAuth) {
-                    listener.onDisconnected("网络已断开")
+                    listener.onDisconnected("加密连接已断开")
                 } else {
-                    listener.onAuthError("CONNECT_FAILED", "无法连接到 $ip:$port，请确认电脑已打开 AirRemote 且防火墙已放行。")
+                    val (code, msg) = classifyConnectFailure(ip, port, t)
+                    listener.onAuthError(code, msg)
                 }
             }
         })
     }
 
-    private fun handleMessage(raw: String) {
+    private fun classifyConnectFailure(ip: String, port: Int, t: Throwable): Pair<String, String> {
+        return when (t) {
+            is SSLPeerUnverifiedException -> {
+                "TLS_HOSTNAME_MISMATCH" to
+                    "TLS 主机地址校验未通过（$ip 未在电脑当前证书内或证书不匹配）。请在电脑端点击「刷新网络」后重试，若更换过电脑请重新配对。"
+            }
+            is SSLException -> {
+                "TLS_HANDSHAKE_FAILED" to
+                    "TLS 加密握手失败：电脑身份不匹配或对方仍为旧版 AirRemote（不支持 WSS）。请确认电脑已升级至 v1.1.1，必要时点击「换台电脑」重新配对。"
+            }
+            else -> {
+                "CONNECT_FAILED" to
+                    "无法加密连接到 $ip:$port，请确认电脑已打开 AirRemote v1.1.1 且防火墙已放行。"
+            }
+        }
+    }
+
+    private fun handleMessage(activeWs: WebSocket, raw: String) {
         val obj = try { JSONObject(raw) } catch (_: Exception) { return }
         when (obj.optString("type")) {
             "pair_pending" -> {
@@ -143,18 +254,33 @@ class RemoteClient(private val listener: RemoteClientListener) {
                     verifyCode = obj.optString("verifyCode"),
                     hostName = obj.optString("hostName"),
                     expiresIn = obj.optInt("expiresIn", 60),
+                    certFingerprint = obj.optString("certFingerprint", activeCertFingerprint),
                 )
             }
             "auth_ok" -> {
+                val serverProto = obj.optInt("protocolVersion", 0)
+                if (serverProto != ProtocolConstants.PROTOCOL_VERSION) {
+                    cleanupSocketState()
+                    activeWs.close(1008, "Protocol mismatch")
+                    listener.onAuthError(
+                        "PROTOCOL_MISMATCH",
+                        "电脑端协议版本不兼容（收到 v$serverProto，需要 v${ProtocolConstants.PROTOCOL_VERSION}），请同步升级两端。",
+                    )
+                    return
+                }
                 authenticated = true
+                sender.activate { frame -> activeWs.send(frame) }
                 startLoops()
                 val token = if (obj.has("token")) obj.optString("token") else null
                 listener.onConnected(
+                    sessionId = obj.optString("sessionId"),
                     hostId = obj.optString("hostId"),
                     hostName = obj.optString("hostName", targetIp),
                     ip = targetIp,
                     wsPort = targetPort,
                     issuedToken = token,
+                    certPem = activeCertPem,
+                    certFingerprint = activeCertFingerprint,
                     paused = obj.optBoolean("paused", false),
                 )
             }
@@ -170,11 +296,15 @@ class RemoteClient(private val listener: RemoteClientListener) {
             "draft_target" -> {
                 listener.onDraftTarget(
                     DraftTarget(
+                        targetId = obj.optString("targetId"),
+                        beginId = obj.optString("beginId"),
+                        sessionId = obj.optString("sessionId"),
                         hwnd = obj.optLong("hwnd", 0L),
                         title = obj.optString("title"),
                         processName = obj.optString("processName"),
                         display = obj.optString("display", "未知窗口"),
                         isPassword = obj.optBoolean("isPassword", false),
+                        valid = obj.optBoolean("valid", false),
                     )
                 )
             }
@@ -190,7 +320,7 @@ class RemoteClient(private val listener: RemoteClientListener) {
                 val msg = obj.optString("message")
                 if (code == "PAUSED") {
                     listener.onHostPausedChanged(true)
-                    listener.onTextResult("", "paused", msg)
+                    listener.onDraftBeginPaused(obj.optString("beginId"), msg)
                 }
             }
         }
@@ -200,16 +330,13 @@ class RemoteClient(private val listener: RemoteClientListener) {
         stopLoops()
         heartbeatFuture = scheduler.scheduleAtFixedRate({
             if (isConnected) {
-                sendOrdered(JSONObject().put("type", "ping").put("ts", System.currentTimeMillis()))
+                sender.sendOrdered(JSONObject().put("type", "ping").put("ts", System.currentTimeMillis()))
             }
         }, 250, 250, TimeUnit.MILLISECONDS)
 
         moveFlushFuture = scheduler.scheduleAtFixedRate({
-            if (!isConnected) return@scheduleAtFixedRate
-            val dx = pendingDx.getAndSet(0)
-            val dy = pendingDy.getAndSet(0)
-            if (dx != 0 || dy != 0) {
-                sendOrdered(JSONObject().put("type", "move").put("dx", dx).put("dy", dy))
+            if (isConnected) {
+                sender.flushPendingMoves()
             }
         }, 16, 16, TimeUnit.MILLISECONDS)
     }
@@ -221,67 +348,57 @@ class RemoteClient(private val listener: RemoteClientListener) {
         moveFlushFuture = null
     }
 
-    private fun sendOrdered(obj: JSONObject): Boolean {
-        val activeWs = ws ?: return false
-        if (!authenticated) return false
-        obj.put("seq", seqGen.incrementAndGet())
-        return activeWs.send(obj.toString())
-    }
-
-    private fun flushPendingMovesNow() {
-        val dx = pendingDx.getAndSet(0)
-        val dy = pendingDy.getAndSet(0)
-        if (dx != 0 || dy != 0) {
-            sendOrdered(JSONObject().put("type", "move").put("dx", dx).put("dy", dy))
-        }
-    }
-
     fun queueMove(dx: Int, dy: Int) {
         if (!isConnected) return
-        pendingDx.addAndGet(dx)
-        pendingDy.addAndGet(dy)
+        sender.queueMove(dx, dy)
     }
 
-    fun sendButton(button: String, down: Boolean) {
-        if (!isConnected) return
-        // Always flush queued move BEFORE button transition so ordering is preserved.
-        flushPendingMovesNow()
-        sendOrdered(
+    fun sendButton(button: String, down: Boolean): Boolean {
+        if (!isConnected) return false
+        return sender.sendOrdered(
             JSONObject()
                 .put("type", "btn")
                 .put("button", button)
-                .put("action", if (down) "down" else "up")
+                .put("action", if (down) "down" else "up"),
+            flushMovesFirst = true,
         )
     }
 
-    fun sendScroll(delta: Int) {
-        if (!isConnected || delta == 0) return
-        sendOrdered(JSONObject().put("type", "scroll").put("delta", delta))
+    fun sendScroll(delta: Int): Boolean {
+        if (!isConnected || delta == 0) return false
+        return sender.sendOrdered(JSONObject().put("type", "scroll").put("delta", delta))
     }
 
-    fun sendReleaseAll() {
-        pendingDx.set(0)
-        pendingDy.set(0)
-        if (!isConnected) return
-        sendOrdered(JSONObject().put("type", "release_all"))
+    fun sendReleaseAll(): Boolean {
+        return sender.clearPendingMovesAndSend(JSONObject().put("type", "release_all"))
     }
 
-    fun sendDraftBegin() {
-        if (!isConnected) return
-        sendOrdered(JSONObject().put("type", "draft_begin"))
-    }
-
-    fun sendDraftCancel() {
-        if (!isConnected) return
-        sendOrdered(JSONObject().put("type", "draft_cancel"))
-    }
-
-    fun sendTextSubmit(requestId: String, text: String, mode: SubmitMode): Boolean {
+    fun sendDraftBegin(beginId: String): Boolean {
         if (!isConnected) return false
-        return sendOrdered(
+        return sender.sendOrdered(
+            JSONObject()
+                .put("type", "draft_begin")
+                .put("beginId", beginId)
+        )
+    }
+
+    fun sendDraftCancel(): Boolean {
+        if (!isConnected) return false
+        return sender.sendOrdered(JSONObject().put("type", "draft_cancel"))
+    }
+
+    fun sendTextSubmit(
+        requestId: String,
+        targetId: String,
+        text: String,
+        mode: SubmitMode,
+    ): Boolean {
+        if (!isConnected) return false
+        return sender.sendOrdered(
             JSONObject()
                 .put("type", "text_submit")
                 .put("requestId", requestId)
+                .put("targetId", targetId)
                 .put("text", text)
                 .put("submitMode", mode.wireValue)
         )
@@ -290,9 +407,15 @@ class RemoteClient(private val listener: RemoteClientListener) {
     private fun cleanupSocketState() {
         authenticated = false
         stopLoops()
+        sender.reset()
         ws = null
-        pendingDx.set(0)
-        pendingDy.set(0)
+        val client = activeHttpClient
+        activeHttpClient = null
+        if (client != null) {
+            try {
+                client.connectionPool.evictAll()
+            } catch (_: Exception) {}
+        }
     }
 
     fun disconnect() {

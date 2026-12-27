@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -21,17 +23,23 @@ import androidx.core.content.ContextCompat
 import com.airremote.BuildConfig
 import com.airremote.R
 import com.airremote.data.PrefsStore
+import com.airremote.input.DraftSessionManager
 import com.airremote.input.DragAction
 import com.airremote.input.DragOwner
 import com.airremote.input.DragStateMachine
+import com.airremote.input.SubmitResultAction
+import com.airremote.input.TargetLockStatus
 import com.airremote.model.AirMousePrefs
 import com.airremote.model.DiscoveredHost
 import com.airremote.model.DraftTarget
+import com.airremote.model.ProtocolConstants
 import com.airremote.model.SavedHost
 import com.airremote.model.SubmitMode
 import com.airremote.net.LanDiscovery
+import com.airremote.net.ProbedHostIdentity
 import com.airremote.net.RemoteClient
 import com.airremote.net.RemoteClientListener
+import com.airremote.net.TlsPinning
 import com.airremote.net.UpdateChecker
 import com.airremote.sensor.AndroidGyroController
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +49,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 class MainActivity : AppCompatActivity(), RemoteClientListener {
@@ -53,17 +62,21 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     private lateinit var remoteClient: RemoteClient
     private lateinit var gyroController: AndroidGyroController
     private val dragMachine = DragStateMachine()
+    private val draftManager = DraftSessionManager()
 
     private var currentView = ViewMode.PAIR
     private var settingsDialogOpen = false
+    private var fingerprintDialogOpen = false
     private var hostPaused = false
     private var connectedHostName = ""
     private var activePairIp = ""
     private var activePairPort = 27183
     private var submitMode = SubmitMode.ENTER
-    private var inflightRequestId: String? = null
     private var scanJob: Job? = null
+    private var probeJob: Job? = null
+    private var submitTimeoutJob: Job? = null
     private var autoHealSavedHost: SavedHost? = null
+    private var suppressingDraftWatch = false
 
     // Top bar
     private lateinit var statusDot: View
@@ -143,10 +156,21 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         refreshSavedHostCard()
 
         val saved = prefsStore.loadSavedHost()
+        if (prefsStore.consumeLegacyCredentialsClearedNotice()) {
+            showPairError(
+                "已升级至 v1.1.1 强制加密传输（WSS / 协议 v${ProtocolConstants.PROTOCOL_VERSION}），旧版配对凭据已失效。请同步升级电脑端至 v1.1.1，并在核对证书指纹后重新配对。"
+            )
+        }
         if (saved != null) {
             autoHealSavedHost = saved
-            setStatus(StatusTone.OFF, "正在重连 ${saved.name}...")
-            remoteClient.connectWithToken(saved.lastIp, saved.wsPort, saved.token)
+            setStatus(StatusTone.OFF, "正在加密重连 ${saved.name}...")
+            remoteClient.connectWithToken(
+                ip = saved.lastIp,
+                port = saved.wsPort,
+                token = saved.token,
+                pinnedCaCertPem = saved.certPem,
+                expectedFingerprintSha256 = saved.certFingerprint,
+            )
         }
         startLanScan()
     }
@@ -209,9 +233,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
 
         btnSwitchMode.setOnClickListener {
             if (currentView == ViewMode.DRAFT) {
-                hideKeyboard()
-                remoteClient.sendDraftCancel()
-                switchToView(ViewMode.REMOTE)
+                cancelDraftAndReturnToRemote()
             } else if (currentView == ViewMode.REMOTE) {
                 switchToView(ViewMode.DRAFT)
             }
@@ -223,8 +245,14 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
             val saved = prefsStore.loadSavedHost() ?: return@setOnClickListener
             hidePairError()
             autoHealSavedHost = saved
-            setStatus(StatusTone.OFF, "正在重连 ${saved.name}...")
-            remoteClient.connectWithToken(saved.lastIp, saved.wsPort, saved.token)
+            setStatus(StatusTone.OFF, "正在加密重连 ${saved.name}...")
+            remoteClient.connectWithToken(
+                ip = saved.lastIp,
+                port = saved.wsPort,
+                token = saved.token,
+                pinnedCaCertPem = saved.certPem,
+                expectedFingerprintSha256 = saved.certFingerprint,
+            )
             startLanScan()
         }
 
@@ -237,17 +265,19 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         }
 
         btnCancelPair.setOnClickListener {
+            probeJob?.cancel()
             remoteClient.disconnect()
             pendingApprovalCard.visibility = View.GONE
             setStatus(StatusTone.OFF, "已取消配对")
         }
 
         btnSwitchToPin.setOnClickListener {
+            probeJob?.cancel()
             remoteClient.disconnect()
             pendingApprovalCard.visibility = View.GONE
             etManualIp.setText(activePairIp)
             etBackupPin.requestFocus()
-            showPairError("已填入电脑 IP，请输入电脑窗口的 4 位配对码后点“连接此电脑”。")
+            showPairError("已填入电脑 IP，请输入电脑窗口的 4 位配对码后点“连接此电脑”（仍需核对证书指纹）。")
         }
 
         btnManualConnect.setOnClickListener {
@@ -258,22 +288,18 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
             }
             hidePairError()
             val pin = etBackupPin.text.toString().trim()
+            if (pin.isNotEmpty() && pin.length != 4) {
+                showPairError("配对码为 4 位数字（或留空直接发电脑弹窗确认）。")
+                return@setOnClickListener
+            }
             activePairIp = ip
             activePairPort = 27183
-            if (pin.isEmpty()) {
-                setStatus(StatusTone.OFF, "正在请求 $ip 确认...")
-                remoteClient.requestInteractivePair(
-                    ip = ip,
-                    port = 27183,
-                    deviceName = prefsStore.getDeviceName(),
-                    deviceModel = prefsStore.getDeviceModel(),
-                )
-            } else if (pin.length == 4) {
-                setStatus(StatusTone.OFF, "正在验证配对码...")
-                remoteClient.pairWithPin(ip, 27183, pin, prefsStore.getDeviceName())
-            } else {
-                showPairError("配对码为 4 位数字（或留空直接发电脑弹窗确认）。")
-            }
+            startVerifiedPairingFlow(
+                ip = ip,
+                port = 27183,
+                displayName = ip,
+                pin = pin.ifEmpty { null },
+            )
         }
 
         // Touchpad & Scroll strip
@@ -291,7 +317,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
             }
         }
         touchpadView.onRightTap = {
-            if (!hostPaused) {
+            if (!hostPaused && !dragMachine.isRightPressed) {
                 remoteClient.sendButton("right", true)
                 remoteClient.sendButton("right", false)
             }
@@ -331,7 +357,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         btnScreenLeft.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    applyDragAction(dragMachine.onScreenLeftDown())
+                    if (!hostPaused) applyDragAction(dragMachine.onScreenLeftDown())
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -343,19 +369,23 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         }
 
         btnDragLock.setOnClickListener {
-            applyDragAction(dragMachine.onDragLockToggle())
+            if (!hostPaused || dragMachine.owner == DragOwner.DRAG_LOCK) {
+                applyDragAction(dragMachine.onDragLockToggle())
+            }
         }
 
         btnScreenRight.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.isPressed = true
-                    if (!hostPaused) remoteClient.sendButton("right", true)
+                    if (!hostPaused) {
+                        v.isPressed = true
+                        applyDragAction(dragMachine.onScreenRightDown())
+                    }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.isPressed = false
-                    if (!hostPaused) remoteClient.sendButton("right", false)
+                    applyDragAction(dragMachine.onScreenRightUp())
                     true
                 }
                 else -> true
@@ -363,9 +393,22 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         }
 
         // Draft screen controls
+        etDraft.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!suppressingDraftWatch) {
+                    draftManager.onDraftTextChanged()
+                }
+            }
+        })
+
         btnRefreshTarget.setOnClickListener {
-            tvTargetWindow.text = "刷新中..."
-            remoteClient.sendDraftBegin()
+            if (draftManager.inflight != null) {
+                showDraftFeedback("当前有发送请求等待回执，请稍候再刷新目标。", isError = false)
+                return@setOnClickListener
+            }
+            requestDraftTargetLock()
         }
 
         btnModeEnter.setOnClickListener { setSubmitMode(SubmitMode.ENTER) }
@@ -378,13 +421,23 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         }
 
         btnBackRemote.setOnClickListener {
-            hideKeyboard()
-            remoteClient.sendDraftCancel()
-            switchToView(ViewMode.REMOTE)
+            cancelDraftAndReturnToRemote()
         }
 
         btnConfirmSend.setOnClickListener {
-            if (inflightRequestId != null) return@setOnClickListener
+            if (draftManager.inflight != null) return@setOnClickListener
+            if (!remoteClient.isConnected) {
+                showDraftFeedback("当前未连接电脑，草稿已保留。", isError = true)
+                updateDraftControls()
+                return@setOnClickListener
+            }
+            if (!draftManager.canSubmit(remoteClient.isConnected, hostPaused)) {
+                val reason = draftManager.lockState.reason.ifBlank { "请先等待或刷新锁定有效目标窗口后再发送。" }
+                showDraftFeedback(reason, isError = true)
+                updateDraftControls()
+                return@setOnClickListener
+            }
+
             // Commit any active IME composition before reading text
             etDraft.clearComposingText()
             val text = etDraft.text?.toString() ?: ""
@@ -392,36 +445,211 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
                 showDraftFeedback("草稿为空，请先语音听写或输入内容。", isError = false)
                 return@setOnClickListener
             }
-            if (!remoteClient.isConnected) {
-                showDraftFeedback("当前未连接电脑，草稿已保留。", isError = true)
+
+            val reqId = "req_${UUID.randomUUID().toString().take(12)}"
+            val inflight = draftManager.startSubmit(
+                requestId = reqId,
+                text = text,
+                isConnected = remoteClient.isConnected,
+                hostPaused = hostPaused,
+            ) ?: return@setOnClickListener
+
+            tvDraftFeedback.visibility = View.GONE
+            updateDraftControls()
+
+            val queued = remoteClient.sendTextSubmit(
+                requestId = reqId,
+                targetId = inflight.targetId,
+                text = text,
+                mode = submitMode,
+            )
+            if (!queued) {
+                draftManager.onSendImmediateFailure(reqId)
+                updateDraftControls()
+                showDraftFeedback(
+                    "发送命令未能写入网络通道（连接繁忙或已断开），草稿已保留，未自动重试。",
+                    isError = true,
+                )
                 return@setOnClickListener
             }
-            val reqId = "req_${UUID.randomUUID().toString().take(12)}"
-            inflightRequestId = reqId
-            btnConfirmSend.isEnabled = false
-            btnConfirmSend.alpha = 0.55f
-            tvDraftFeedback.visibility = View.GONE
-            remoteClient.sendTextSubmit(reqId, text, submitMode)
+
+            submitTimeoutJob?.cancel()
+            submitTimeoutJob = uiScope.launch {
+                delay(SUBMIT_ACK_TIMEOUT_MS)
+                if (draftManager.onSubmitTimeout(reqId)) {
+                    updateDraftControls()
+                    showDraftFeedback(
+                        "等待电脑回执超时，发送结果未知，草稿已保留（不会自动重发）。请先查看电脑再点击「刷新」重新锁定目标。",
+                        isError = true,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startVerifiedPairingFlow(
+        ip: String,
+        port: Int,
+        displayName: String,
+        pin: String?,
+    ) {
+        probeJob?.cancel()
+        remoteClient.disconnect()
+        pendingApprovalCard.visibility = View.GONE
+        hidePairError()
+        setStatus(StatusTone.OFF, "正在获取 $displayName 的加密证书...")
+
+        probeJob = uiScope.launch {
+            val probeResult = withContext(Dispatchers.IO) {
+                TlsPinning.probeHostIdentity(ip, port, timeoutMs = 4500)
+            }
+            probeResult.onFailure { err ->
+                setStatus(StatusTone.OFF, "证书校验失败")
+                showPairError(err.message ?: "无法获取电脑 TLS 证书，请确认电脑已升级并运行 AirRemote v1.1.1。")
+            }.onSuccess { identity ->
+                showFingerprintConfirmationDialog(identity, displayName, pin)
+            }
+        }
+    }
+
+    private fun showFingerprintConfirmationDialog(
+        identity: ProbedHostIdentity,
+        displayName: String,
+        pin: String?,
+    ) {
+        fingerprintDialogOpen = true
+        val modeNote = if (pin == null) {
+            "确认一致后将通过加密通道发送配对请求，并在电脑窗口点击「允许并记住」。"
+        } else {
+            "确认一致后才会通过加密通道提交 4 位配对码。"
+        }
+        val body = buildString {
+            append("目标地址：wss://${identity.ip}:${identity.port}\n")
+            append("证书名称：${identity.subjectCommonName}\n\n")
+            append("手机本地获取的证书指纹（前 16 位）：\n")
+            append("${identity.shortFingerprint}\n\n")
+            append("完整 SHA-256 指纹：\n")
+            append("${identity.formattedFingerprint}\n\n")
+            append("请核对电脑 AirRemote 窗口显示的「本机加密证书指纹」是否完全一致。\n")
+            append(modeNote)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("核对电脑加密指纹（$displayName）")
+            .setMessage(body)
+            .setCancelable(true)
+            .setPositiveButton("指纹一致，继续配对") { _, _ ->
+                if (pin == null) {
+                    setStatus(StatusTone.OFF, "正在加密呼叫 $displayName...")
+                    remoteClient.requestInteractivePair(
+                        ip = identity.ip,
+                        port = identity.port,
+                        deviceName = prefsStore.getDeviceName(),
+                        deviceModel = prefsStore.getDeviceModel(),
+                        confirmedCaCertPem = identity.caCertPem,
+                        confirmedFingerprintSha256 = identity.fingerprintSha256,
+                    )
+                } else {
+                    setStatus(StatusTone.OFF, "正在加密验证配对码...")
+                    remoteClient.pairWithPin(
+                        ip = identity.ip,
+                        port = identity.port,
+                        pin = pin,
+                        deviceName = prefsStore.getDeviceName(),
+                        confirmedCaCertPem = identity.caCertPem,
+                        confirmedFingerprintSha256 = identity.fingerprintSha256,
+                    )
+                }
+            }
+            .setNegativeButton("取消") { _, _ ->
+                setStatus(StatusTone.OFF, "已取消配对")
+            }
+            .create()
+
+        dialog.setOnDismissListener {
+            fingerprintDialogOpen = false
+        }
+        dialog.show()
+    }
+
+    private fun cancelDraftAndReturnToRemote() {
+        hideKeyboard()
+        submitTimeoutJob?.cancel()
+        draftManager.onDraftCancel()
+        remoteClient.sendDraftCancel()
+        switchToView(ViewMode.REMOTE)
+    }
+
+    private fun requestDraftTargetLock() {
+        val beginId = draftManager.beginLock()
+        updateDraftControls()
+        val ok = remoteClient.sendDraftBegin(beginId)
+        if (!ok) {
+            draftManager.onDraftBeginSendFailed(beginId)
+            updateDraftControls()
+        }
+    }
+
+    private fun updateDraftControls() {
+        val lock = draftManager.lockState
+        when (lock.status) {
+            TargetLockStatus.LOCKED -> {
+                val t = lock.target
+                tvTargetWindow.text = t?.display ?: "已锁定目标"
+                tvTargetWindow.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            }
+            TargetLockStatus.LOCKING -> {
+                tvTargetWindow.text = lock.reason.ifBlank { "锁定电脑目标中..." }
+                tvTargetWindow.setTextColor(0xFFFDE68A.toInt())
+            }
+            TargetLockStatus.INVALID -> {
+                tvTargetWindow.text = lock.reason.ifBlank { "未锁定有效目标（禁止发送）" }
+                tvTargetWindow.setTextColor(0xFFFCA5A5.toInt())
+            }
+            TargetLockStatus.IDLE -> {
+                tvTargetWindow.text = "未锁定目标"
+                tvTargetWindow.setTextColor(ContextCompat.getColor(this, R.color.text_muted))
+            }
+        }
+
+        val canSend = draftManager.canSubmit(remoteClient.isConnected, hostPaused)
+        btnConfirmSend.isEnabled = canSend
+        btnConfirmSend.alpha = if (canSend) 1f else 0.45f
+        btnConfirmSend.text = when {
+            draftManager.inflight != null -> "发送中..."
+            lock.status == TargetLockStatus.LOCKING -> "锁定目标中..."
+            else -> "确认发送"
         }
     }
 
     // Intercept physical Volume Down/Up ONLY on Remote control screen
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (currentView == ViewMode.REMOTE && !settingsDialogOpen && remoteClient.isConnected) {
+        if (
+            currentView == ViewMode.REMOTE &&
+            !settingsDialogOpen &&
+            !fingerprintDialogOpen &&
+            remoteClient.isConnected
+        ) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_VOLUME_DOWN -> {
                     when (event.action) {
-                        KeyEvent.ACTION_DOWN -> applyDragAction(dragMachine.onVolumeDownPressed(event.repeatCount))
+                        KeyEvent.ACTION_DOWN -> {
+                            if (!hostPaused || dragMachine.owner == DragOwner.DRAG_LOCK) {
+                                applyDragAction(dragMachine.onVolumeDownPressed(event.repeatCount))
+                            }
+                        }
                         KeyEvent.ACTION_UP -> applyDragAction(dragMachine.onVolumeDownReleased())
                     }
                     return true
                 }
                 KeyEvent.KEYCODE_VOLUME_UP -> {
-                    if (!hostPaused) {
-                        when (event.action) {
-                            KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) remoteClient.sendButton("right", true)
-                            KeyEvent.ACTION_UP -> remoteClient.sendButton("right", false)
+                    when (event.action) {
+                        KeyEvent.ACTION_DOWN -> {
+                            if (!hostPaused) {
+                                applyDragAction(dragMachine.onVolumeUpPressed(event.repeatCount))
+                            }
                         }
+                        KeyEvent.ACTION_UP -> applyDragAction(dragMachine.onVolumeUpReleased())
                     }
                     return true
                 }
@@ -431,13 +659,13 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     }
 
     private fun applyDragAction(action: DragAction) {
-        if (!hostPaused) {
-            when (action) {
-                DragAction.SEND_LEFT_DOWN -> remoteClient.sendButton("left", true)
-                DragAction.SEND_LEFT_UP -> remoteClient.sendButton("left", false)
-                DragAction.SEND_RELEASE_ALL -> remoteClient.sendReleaseAll()
-                DragAction.NONE -> {}
-            }
+        when (action) {
+            DragAction.SEND_RELEASE_ALL -> remoteClient.sendReleaseAll()
+            DragAction.SEND_LEFT_DOWN -> if (!hostPaused) remoteClient.sendButton("left", true)
+            DragAction.SEND_LEFT_UP -> remoteClient.sendButton("left", false)
+            DragAction.SEND_RIGHT_DOWN -> if (!hostPaused) remoteClient.sendButton("right", true)
+            DragAction.SEND_RIGHT_UP -> remoteClient.sendButton("right", false)
+            DragAction.NONE -> {}
         }
         updateRemoteVisuals()
     }
@@ -462,8 +690,10 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
             gyroController.stop()
             if (mode == ViewMode.DRAFT) {
                 tvDraftFeedback.visibility = View.GONE
-                tvTargetWindow.text = "读取电脑窗口..."
-                remoteClient.sendDraftBegin()
+                requestDraftTargetLock()
+            } else {
+                submitTimeoutJob?.cancel()
+                draftManager.onDraftCancel()
             }
         }
     }
@@ -496,6 +726,10 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
             if (owner == DragOwner.DRAG_LOCK) R.drawable.bg_btn_primary else R.drawable.bg_btn_surface
         )
         btnDragLock.text = if (owner == DragOwner.DRAG_LOCK) "松开拖拽" else "锁定拖拽"
+        btnScreenRight.isPressed = dragMachine.isRightPressed
+        btnScreenRight.setBackgroundResource(
+            if (dragMachine.isRightPressed) R.drawable.bg_btn_primary else R.drawable.bg_btn_surface
+        )
 
         tvPadState.text = when {
             owner == DragOwner.VOLUME_DOWN -> "音量键拖拽中（已自动降速防抖）"
@@ -518,16 +752,32 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
             btnScanNow.isEnabled = true
             renderDiscoveredHosts(hosts)
 
-            // Dynamic IP self-healing for saved host
+            // Dynamic IP self-healing for saved host (using existing pinned TLS identity!)
             val saved = autoHealSavedHost
             if (saved != null && !remoteClient.isConnected && saved.hostId.isNotBlank()) {
                 val match = hosts.firstOrNull { it.hostId == saved.hostId }
-                if (match != null && match.primaryIp.isNotBlank() && match.primaryIp != saved.lastIp) {
-                    val healed = saved.copy(lastIp = match.primaryIp, wsPort = match.wsPort, name = match.name)
-                    prefsStore.saveHost(healed)
-                    autoHealSavedHost = healed
-                    setStatus(StatusTone.OFF, "已发现新 IP ${healed.lastIp}，重连中...")
-                    remoteClient.connectWithToken(healed.lastIp, healed.wsPort, healed.token)
+                if (match != null) {
+                    if (!match.isCompatibleProtocol) {
+                        showPairError(
+                            "发现已配对电脑「${match.name}」正在运行旧版协议（v${match.protocolVersion}），请先升级电脑端至 v1.1.1。"
+                        )
+                    } else if (match.primaryIp.isNotBlank() && match.primaryIp != saved.lastIp) {
+                        val healed = saved.copy(
+                            lastIp = match.primaryIp,
+                            wsPort = match.wsPort,
+                            name = match.name,
+                        )
+                        prefsStore.saveHost(healed)
+                        autoHealSavedHost = healed
+                        setStatus(StatusTone.OFF, "已发现新 IP ${healed.lastIp}，加密重连中...")
+                        remoteClient.connectWithToken(
+                            ip = healed.lastIp,
+                            port = healed.wsPort,
+                            token = healed.token,
+                            pinnedCaCertPem = healed.certPem,
+                            expectedFingerprintSha256 = healed.certFingerprint,
+                        )
+                    }
                 }
             }
         }
@@ -536,25 +786,45 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     private fun renderDiscoveredHosts(hosts: List<DiscoveredHost>) {
         hostListContainer.removeAllViews()
         if (hosts.isEmpty()) {
-            tvScanHint.text = "未自动搜到电脑：请确认电脑已运行 AirRemote.exe、在同一 Wi-Fi 下，或在电脑端点击「一键放行防火墙」；也可在下方手填 IP。"
+            tvScanHint.text = "未自动搜到电脑：请确认电脑已运行 AirRemote v1.1.1、在同一 Wi-Fi 下，或在电脑端点击「一键放行防火墙」；也可在下方手填 IP。"
             return
         }
-        tvScanHint.text = "已发现 ${hosts.size} 台电脑，点一下即可免密发起配对："
+        tvScanHint.text = "已发现 ${hosts.size} 台电脑，点选后核对 TLS 证书指纹即可加密配对："
         val inflater = LayoutInflater.from(this)
         for (host in hosts) {
             val item = inflater.inflate(R.layout.item_host_card, hostListContainer, false)
-            item.findViewById<TextView>(R.id.tvHostName).text = host.name
-            item.findViewById<TextView>(R.id.tvHostIp).text = "${host.primaryIp} : ${host.wsPort}"
+            val tvName = item.findViewById<TextView>(R.id.tvHostName)
+            val tvIp = item.findViewById<TextView>(R.id.tvHostIp)
+            tvName.text = if (host.isCompatibleProtocol) {
+                host.name
+            } else if (host.protocolVersion < ProtocolConstants.PROTOCOL_VERSION) {
+                "${host.name}（旧版，需升级电脑端）"
+            } else {
+                "${host.name}（版本更新，需升级手机端）"
+            }
+            tvIp.text = if (host.isCompatibleProtocol) {
+                "wss://${host.primaryIp}:${host.wsPort}"
+            } else {
+                "${host.primaryIp}:${host.wsPort} · 协议 v${host.protocolVersion}"
+            }
             item.setOnClickListener {
                 hidePairError()
+                if (!host.isCompatibleProtocol) {
+                    val msg = if (host.protocolVersion < ProtocolConstants.PROTOCOL_VERSION) {
+                        "电脑「${host.name}」运行的是旧版 AirRemote（协议 v${host.protocolVersion}），不支持 v1.1.1 WSS 加密连接。请将电脑端升级至 v1.1.1 后重试。"
+                    } else {
+                        "电脑「${host.name}」协议版本（v${host.protocolVersion}）高于当前手机端，请更新手机 App 后重试。"
+                    }
+                    showPairError(msg)
+                    return@setOnClickListener
+                }
                 activePairIp = host.primaryIp
                 activePairPort = host.wsPort
-                setStatus(StatusTone.OFF, "正在呼叫 ${host.name}...")
-                remoteClient.requestInteractivePair(
+                startVerifiedPairingFlow(
                     ip = host.primaryIp,
                     port = host.wsPort,
-                    deviceName = prefsStore.getDeviceName(),
-                    deviceModel = prefsStore.getDeviceModel(),
+                    displayName = host.name,
+                    pin = null,
                 )
             }
             hostListContainer.addView(item)
@@ -567,8 +837,9 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
             savedHostCard.visibility = View.GONE
         } else {
             savedHostCard.visibility = View.VISIBLE
+            val shortFp = TlsPinning.formatShortFingerprint(saved.certFingerprint)
             tvSavedHostTitle.text = "已配对电脑：${saved.name}"
-            tvSavedHostSub.text = "上次地址：${saved.lastIp}:${saved.wsPort}（换 IP 也能自动找回）"
+            tvSavedHostSub.text = "wss://${saved.lastIp}:${saved.wsPort} · 指纹 $shortFp（换 IP 也能校验身份后自动找回）"
         }
     }
 
@@ -622,6 +893,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     }
 
     private fun openSettingsDialog() {
+        applyDragAction(dragMachine.forceReleaseAll())
         settingsDialogOpen = true
         val view = LayoutInflater.from(this).inflate(R.layout.dialog_settings, null)
         val tvSens = view.findViewById<TextView>(R.id.tvSensVal)
@@ -764,7 +1036,13 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     }
 
     // RemoteClientListener callbacks (marshaled onto main UI thread)
-    override fun onPairPending(requestId: String, verifyCode: String, hostName: String, expiresIn: Int) {
+    override fun onPairPending(
+        requestId: String,
+        verifyCode: String,
+        hostName: String,
+        expiresIn: Int,
+        certFingerprint: String,
+    ) {
         runOnUiThread {
             hidePairError()
             pendingApprovalCard.visibility = View.VISIBLE
@@ -775,31 +1053,53 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     }
 
     override fun onConnected(
+        sessionId: String,
         hostId: String,
         hostName: String,
         ip: String,
         wsPort: Int,
         issuedToken: String?,
+        certPem: String,
+        certFingerprint: String,
         paused: Boolean,
     ) {
         runOnUiThread {
             pendingApprovalCard.visibility = View.GONE
             hidePairError()
+            // Never re-press buttons on reconnect
+            dragMachine.forceReleaseAll()
+            submitTimeoutJob?.cancel()
+            draftManager.onSessionConnected(sessionId)
+
             connectedHostName = hostName
             hostPaused = paused
             val tokenToSave = issuedToken ?: prefsStore.loadSavedHost()?.token
-            if (!tokenToSave.isNullOrBlank()) {
-                val saved = SavedHost(hostId = hostId, name = hostName, lastIp = ip, wsPort = wsPort, token = tokenToSave)
+            if (!tokenToSave.isNullOrBlank() && certPem.isNotBlank() && certFingerprint.isNotBlank()) {
+                val saved = SavedHost(
+                    hostId = hostId,
+                    name = hostName,
+                    lastIp = ip,
+                    wsPort = wsPort,
+                    token = tokenToSave,
+                    certPem = certPem,
+                    certFingerprint = certFingerprint,
+                    protocolVersion = ProtocolConstants.PROTOCOL_VERSION,
+                )
                 prefsStore.saveHost(saved)
                 autoHealSavedHost = saved
             }
             refreshSavedHostCard()
             setStatus(
                 if (paused) StatusTone.PAUSED else StatusTone.ON,
-                if (paused) "$hostName (已暂停)" else "已连 $hostName",
+                if (paused) "$hostName (已暂停)" else "已加密连 $hostName",
             )
             if (currentView == ViewMode.PAIR) {
                 switchToView(ViewMode.REMOTE)
+            } else if (currentView == ViewMode.DRAFT) {
+                // Reconnected while on draft screen: old target is invalid until newly locked
+                updateDraftControls()
+            } else {
+                updateRemoteVisuals()
             }
         }
     }
@@ -807,7 +1107,7 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
     override fun onAuthError(code: String, message: String) {
         runOnUiThread {
             pendingApprovalCard.visibility = View.GONE
-            if (code == "INVALID_TOKEN") {
+            if (code == "INVALID_TOKEN" || code == "INVALID_PINNED_CERT") {
                 prefsStore.clearSavedHost()
                 autoHealSavedHost = null
                 refreshSavedHostCard()
@@ -824,48 +1124,76 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         runOnUiThread {
             if (hostPaused != paused) {
                 hostPaused = paused
-                if (paused) applyDragAction(dragMachine.forceReleaseAll())
+                if (paused) {
+                    applyDragAction(dragMachine.forceReleaseAll())
+                    draftManager.onHostPaused()
+                }
                 setStatus(
                     if (paused) StatusTone.PAUSED else StatusTone.ON,
-                    if (paused) "$connectedHostName (已暂停)" else "已连 $connectedHostName",
+                    if (paused) "$connectedHostName (已暂停)" else "已加密连 $connectedHostName",
                 )
+                if (currentView == ViewMode.DRAFT) {
+                    updateDraftControls()
+                }
             }
         }
     }
 
     override fun onDraftTarget(target: DraftTarget) {
         runOnUiThread {
-            if (target.isPassword) {
-                tvTargetWindow.text = "密码框（禁止发送）- ${target.display}"
-                tvTargetWindow.setTextColor(0xFFFCA5A5.toInt())
-            } else {
-                tvTargetWindow.text = target.display
-                tvTargetWindow.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+            if (currentView != ViewMode.DRAFT) return@runOnUiThread
+            if (!draftManager.onDraftTarget(target)) return@runOnUiThread
+            updateDraftControls()
+        }
+    }
+
+    override fun onDraftBeginPaused(beginId: String, message: String) {
+        runOnUiThread {
+            draftManager.onDraftBeginPaused(beginId)
+            if (currentView == ViewMode.DRAFT) {
+                updateDraftControls()
+                showDraftFeedback(message.ifBlank { "电脑端已暂停遥控，恢复后请刷新目标。" }, isError = true)
             }
         }
     }
 
     override fun onTextResult(requestId: String, status: String, message: String) {
         runOnUiThread {
-            if (inflightRequestId != null && (requestId.isEmpty() || requestId == inflightRequestId)) {
-                inflightRequestId = null
-                btnConfirmSend.isEnabled = true
-                btnConfirmSend.alpha = 1f
+            val decision = draftManager.onTextResult(
+                requestId = requestId,
+                status = status,
+                message = message,
+                currentDraftText = etDraft.text?.toString() ?: "",
+            )
+            if (decision.action == SubmitResultAction.IGNORED) {
+                return@runOnUiThread
             }
-            if (status == "sent") {
-                etDraft.setText("")
-                tvDraftFeedback.text = message.ifBlank { "已发送，请查看电脑。" }
-                tvDraftFeedback.setTextColor(0xFFBBF7D0.toInt())
-                tvDraftFeedback.visibility = View.VISIBLE
-                uiScope.launch {
-                    delay(600)
-                    if (currentView == ViewMode.DRAFT && etDraft.text.isNullOrEmpty()) {
-                        hideKeyboard()
-                        switchToView(ViewMode.REMOTE)
+            submitTimeoutJob?.cancel()
+            updateDraftControls()
+
+            when (decision.action) {
+                SubmitResultAction.SENT_CLEAR_DRAFT -> {
+                    suppressingDraftWatch = true
+                    etDraft.setText("")
+                    suppressingDraftWatch = false
+                    tvDraftFeedback.text = decision.message
+                    tvDraftFeedback.setTextColor(0xFFBBF7D0.toInt())
+                    tvDraftFeedback.visibility = View.VISIBLE
+                    uiScope.launch {
+                        delay(600)
+                        if (currentView == ViewMode.DRAFT && etDraft.text.isNullOrEmpty()) {
+                            hideKeyboard()
+                            switchToView(ViewMode.REMOTE)
+                        }
                     }
                 }
-            } else {
-                showDraftFeedback(message.ifBlank { "未发送，草稿已保留。" }, isError = status != "window_changed")
+                SubmitResultAction.SENT_KEEP_EDITED_DRAFT -> {
+                    showDraftFeedback(decision.message, isError = false)
+                }
+                SubmitResultAction.FAILED_KEEP_DRAFT -> {
+                    showDraftFeedback(decision.message, isError = status != "window_changed")
+                }
+                SubmitResultAction.IGNORED -> {}
             }
         }
     }
@@ -874,11 +1202,16 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
         runOnUiThread {
             dragMachine.forceReleaseAll()
             updateRemoteVisuals()
-            if (inflightRequestId != null) {
-                inflightRequestId = null
-                btnConfirmSend.isEnabled = true
-                btnConfirmSend.alpha = 1f
-                showDraftFeedback("连接中断，发送结果未确认。请先查看电脑再决定是否重发（不会自动补发）。", isError = true)
+            submitTimeoutJob?.cancel()
+            val hadInflight = draftManager.onDisconnected()
+            if (currentView == ViewMode.DRAFT) {
+                updateDraftControls()
+            }
+            if (hadInflight) {
+                showDraftFeedback(
+                    "连接中断，发送结果未确认。请先查看电脑再决定是否重发（不会自动补发）。",
+                    isError = true,
+                )
             }
             setStatus(StatusTone.OFF, "已断开（$reason）")
             if (currentView == ViewMode.REMOTE) {
@@ -910,8 +1243,14 @@ class MainActivity : AppCompatActivity(), RemoteClientListener {
 
     override fun onDestroy() {
         super.onDestroy()
+        probeJob?.cancel()
+        submitTimeoutJob?.cancel()
         gyroController.stop()
         remoteClient.destroy()
         uiScope.cancel()
+    }
+
+    companion object {
+        private const val SUBMIT_ACK_TIMEOUT_MS = 8_000L
     }
 }

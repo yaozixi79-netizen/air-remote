@@ -3,10 +3,14 @@ package com.airremote.data
 import android.content.Context
 import android.os.Build
 import com.airremote.model.AirMousePrefs
+import com.airremote.model.ProtocolConstants
 import com.airremote.model.SavedHost
 
 class PrefsStore(context: Context) {
     private val sp = context.getSharedPreferences("air_remote_prefs", Context.MODE_PRIVATE)
+
+    @Volatile
+    private var legacyClearedNoticePending = false
 
     fun getDeviceName(): String {
         val brand = Build.BRAND.orEmpty().replaceFirstChar { it.uppercaseChar() }
@@ -20,13 +24,39 @@ class PrefsStore(context: Context) {
 
     fun getDeviceModel(): String = Build.MODEL.orEmpty()
 
+    fun consumeLegacyCredentialsClearedNotice(): Boolean {
+        val flag = legacyClearedNoticePending
+        legacyClearedNoticePending = false
+        return flag
+    }
+
     fun loadSavedHost(): SavedHost? {
         val token = sp.getString(KEY_TOKEN, null) ?: return null
         val ip = sp.getString(KEY_LAST_IP, null) ?: return null
+        val proto = sp.getInt(KEY_PROTOCOL_VERSION, 0)
+        val certPem = sp.getString(KEY_CERT_PEM, null).orEmpty().trim()
+        val certFingerprint = sp.getString(KEY_CERT_FINGERPRINT, null).orEmpty().trim()
+
+        // Invalidate pre-v1.1.1 plaintext credentials so the user must re-pair with pinned WSS.
+        if (proto != ProtocolConstants.PROTOCOL_VERSION || certPem.isBlank() || certFingerprint.isBlank()) {
+            clearSavedHost()
+            legacyClearedNoticePending = true
+            return null
+        }
+
         val hostId = sp.getString(KEY_HOST_ID, "") ?: ""
         val name = sp.getString(KEY_HOST_NAME, ip) ?: ip
         val port = sp.getInt(KEY_WS_PORT, 27183)
-        return SavedHost(hostId = hostId, name = name, lastIp = ip, wsPort = port, token = token)
+        return SavedHost(
+            hostId = hostId,
+            name = name,
+            lastIp = ip,
+            wsPort = port,
+            token = token,
+            certPem = certPem,
+            certFingerprint = certFingerprint,
+            protocolVersion = proto,
+        )
     }
 
     fun saveHost(host: SavedHost) {
@@ -36,6 +66,9 @@ class PrefsStore(context: Context) {
             .putString(KEY_LAST_IP, host.lastIp)
             .putInt(KEY_WS_PORT, host.wsPort)
             .putString(KEY_TOKEN, host.token)
+            .putString(KEY_CERT_PEM, host.certPem)
+            .putString(KEY_CERT_FINGERPRINT, host.certFingerprint)
+            .putInt(KEY_PROTOCOL_VERSION, host.protocolVersion)
             .apply()
     }
 
@@ -46,6 +79,9 @@ class PrefsStore(context: Context) {
             .remove(KEY_LAST_IP)
             .remove(KEY_WS_PORT)
             .remove(KEY_TOKEN)
+            .remove(KEY_CERT_PEM)
+            .remove(KEY_CERT_FINGERPRINT)
+            .remove(KEY_PROTOCOL_VERSION)
             .apply()
     }
 
@@ -85,6 +121,9 @@ class PrefsStore(context: Context) {
         private const val KEY_LAST_IP = "last_ip"
         private const val KEY_WS_PORT = "ws_port"
         private const val KEY_TOKEN = "token"
+        private const val KEY_CERT_PEM = "cert_pem"
+        private const val KEY_CERT_FINGERPRINT = "cert_fingerprint"
+        private const val KEY_PROTOCOL_VERSION = "protocol_version"
         private const val KEY_GITHUB_TOKEN = "github_token"
 
         private const val KEY_SENS = "sens"
